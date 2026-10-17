@@ -14,6 +14,8 @@ use tlacuache_tui_core::{
     sort::sort_entries,
 };
 
+use crate::ui::preview::PreviewPane;
+
 use ratatui::{
     layout::{Alignment, Constraint, Rect},
     style::{Color, Modifier, Style},
@@ -69,6 +71,8 @@ pub struct TabPage {
     table_state: TableState,
     /// Visible rows in the file list, updated on render (for PageUp/PageDown)
     page_size: usize,
+    /// Preview of the selected entry
+    preview: PreviewPane,
 }
 
 impl TabPage {
@@ -91,6 +95,7 @@ impl TabPage {
             load_error: None,
             table_state: TableState::default(),
             page_size: 10,
+            preview: PreviewPane::new(),
         };
         let _ = tab.reload();
         tab
@@ -281,6 +286,7 @@ impl TabPage {
     /// Re-read the current directory
     fn reload(&mut self) -> Result<()> {
         self.load_error = None;
+        self.preview.invalidate();
         let mut entries = Vec::new();
         let read_dir = match std::fs::read_dir(&self.current_path) {
             Ok(read_dir) => read_dir,
@@ -471,7 +477,7 @@ impl TabPage {
     /// Render the one-line status bar of the panel
     pub fn render_status(&self, frame: &mut Frame, area: Rect) {
         let dim = Style::default().fg(Color::DarkGray);
-        let mut spans = vec![Span::styled(format!(" {} elementos", self.all_files.len()), dim)];
+        let mut spans = vec![Span::styled(format!(" {}", count_label(self.all_files.len())), dim)];
         if !self.filter_query.is_empty() {
             spans.push(Span::styled(" · filtro ", dim));
             spans.push(Span::styled(
@@ -486,8 +492,14 @@ impl TabPage {
         frame.render_widget(Paragraph::new(Line::from(spans)), area);
     }
 
-    /// Render the preview area (inside the block drawn by the panel)
-    pub fn render_preview(&mut self, frame: &mut Frame, area: Rect) {
+    /// Render the preview of the selected entry (inside the block drawn by the panel)
+    pub fn render_preview(&mut self, frame: &mut Frame, area: Rect, max_text_bytes: usize) {
+        let path = self.selected_entry().map(|e| PathBuf::from(&e.path));
+        self.preview.render(frame, area, path.as_deref(), self.show_hidden, max_text_bytes);
+    }
+
+    /// Render the details of the selected entry (inside the block drawn by the panel)
+    pub fn render_details(&mut self, frame: &mut Frame, area: Rect) {
         let label = Style::default().fg(Color::DarkGray);
         let lines: Vec<Line> = match self.selected_entry() {
             Some(entry) => {
@@ -526,6 +538,15 @@ impl TabPage {
         let paragraph = Paragraph::new("Terminal no implementada todavía")
             .style(Style::default().fg(Color::DarkGray));
         frame.render_widget(paragraph, area);
+    }
+}
+
+/// "1 elemento" / "N elementos"
+pub fn count_label(n: usize) -> String {
+    if n == 1 {
+        "1 elemento".to_string()
+    } else {
+        format!("{} elementos", n)
     }
 }
 

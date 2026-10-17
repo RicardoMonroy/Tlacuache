@@ -115,6 +115,8 @@ pub struct PanelRenderOptions {
     pub preview_visible: bool,
     /// Where the preview goes
     pub preview_position: PreviewPosition,
+    /// Maximum bytes read for text previews
+    pub max_text_bytes: usize,
 }
 
 /// Render the main application layout
@@ -136,6 +138,7 @@ pub fn render_layout(app: &mut App, frame: &mut Frame) {
             editing_path: active && app.focus == FocusArea::PathBar,
             preview_visible: app.preview_visible,
             preview_position: app.preview_position,
+            max_text_bytes: app.config.preview.max_text_bytes,
         }
     };
     let left_options = panel_options(0);
@@ -222,30 +225,31 @@ pub fn render_panel(frame: &mut Frame, panel: &mut Panel, area: Rect, opts: Pane
 
     render_tab_bar(panel, frame, tab_bar_area);
 
-    // Body: list + status, with the preview below or to the right
+    // Body: list + status, with the preview area below or to the right
     let preview_fits = match opts.preview_position {
         PreviewPosition::Bottom => body.height >= 14,
         PreviewPosition::Right => body.width >= 60,
     };
-    let (list_column, preview_area, preview_borders) = if opts.preview_visible && preview_fits {
+    let (list_column, preview_area) = if opts.preview_visible && preview_fits {
         match opts.preview_position {
             PreviewPosition::Bottom => {
+                let height = (body.height * 2 / 5).max(8);
                 let split = Layout::default()
                     .direction(Direction::Vertical)
-                    .constraints([Constraint::Min(0), Constraint::Length(6)])
+                    .constraints([Constraint::Min(0), Constraint::Length(height)])
                     .split(body);
-                (split[0], Some(split[1]), Borders::TOP)
+                (split[0], Some(split[1]))
             }
             PreviewPosition::Right => {
                 let split = Layout::default()
                     .direction(Direction::Horizontal)
-                    .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
+                    .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
                     .split(body);
-                (split[0], Some(split[1]), Borders::LEFT)
+                (split[0], Some(split[1]))
             }
         }
     } else {
-        (body, None, Borders::NONE)
+        (body, None)
     };
 
     let list_rows = Layout::default()
@@ -259,13 +263,7 @@ pub fn render_panel(frame: &mut Frame, panel: &mut Panel, area: Rect, opts: Pane
 
     let separator = Style::default().fg(Color::DarkGray);
     if let Some(preview_area) = preview_area {
-        let block = Block::default()
-            .borders(preview_borders)
-            .border_style(separator)
-            .title(Span::styled(" Detalles ", separator));
-        let inner = block.inner(preview_area);
-        frame.render_widget(block, preview_area);
-        tab.render_preview(frame, inner);
+        render_preview_area(frame, tab, preview_area, opts, separator);
     }
 
     if terminal_height > 0 {
@@ -276,6 +274,64 @@ pub fn render_panel(frame: &mut Frame, panel: &mut Panel, area: Rect, opts: Pane
         let inner = block.inner(terminal_area);
         frame.render_widget(block, terminal_area);
         tab.render_terminal(frame, inner);
+    }
+}
+
+/// Render "Vista previa" and "Detalles" side by side (bottom) or stacked (right).
+/// When there is no room for both, only the preview is shown.
+fn render_preview_area(
+    frame: &mut Frame,
+    tab: &mut crate::ui::tab_page::TabPage,
+    area: Rect,
+    opts: PanelRenderOptions,
+    separator: Style,
+) {
+    const DETAILS_WIDTH: u16 = 34;
+    const DETAILS_HEIGHT: u16 = 6;
+
+    let (outer_border, direction, details_size, details_border, fits) = match opts.preview_position {
+        PreviewPosition::Bottom => (
+            Borders::TOP,
+            Direction::Horizontal,
+            DETAILS_WIDTH,
+            Borders::TOP | Borders::LEFT,
+            area.width >= DETAILS_WIDTH + 30,
+        ),
+        PreviewPosition::Right => (
+            Borders::LEFT,
+            Direction::Vertical,
+            DETAILS_HEIGHT,
+            Borders::TOP | Borders::LEFT,
+            area.height >= DETAILS_HEIGHT + 6,
+        ),
+    };
+
+    let (preview_rect, details_rect) = if fits {
+        let split = Layout::default()
+            .direction(direction)
+            .constraints([Constraint::Min(0), Constraint::Length(details_size)])
+            .split(area);
+        (split[0], Some(split[1]))
+    } else {
+        (area, None)
+    };
+
+    let block = Block::default()
+        .borders(outer_border)
+        .border_style(separator)
+        .title(Span::styled(" Vista previa ", separator));
+    let inner = block.inner(preview_rect);
+    frame.render_widget(block, preview_rect);
+    tab.render_preview(frame, inner, opts.max_text_bytes);
+
+    if let Some(details_rect) = details_rect {
+        let block = Block::default()
+            .borders(details_border)
+            .border_style(separator)
+            .title(Span::styled(" Detalles ", separator));
+        let inner = block.inner(details_rect);
+        frame.render_widget(block, details_rect);
+        tab.render_details(frame, inner);
     }
 }
 
