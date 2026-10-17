@@ -21,9 +21,21 @@ pub fn filter_entries(entries: &[FileEntry], query: &str) -> Vec<FileEntry> {
 
 /// Normalize string for comparison (lowercase, remove accents)
 fn normalize_string(s: &str) -> String {
-    // Simple ASCII lowercase for now
-    // Could be enhanced with unicode-normalization crate for accent removal
-    s.to_lowercase()
+    s.to_lowercase().chars().map(strip_accent).collect()
+}
+
+/// Map common accented Latin letters (already lowercased) to their base letter
+fn strip_accent(c: char) -> char {
+    match c {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'ñ' => 'n',
+        'ç' => 'c',
+        _ => c,
+    }
 }
 
 #[cfg(test)]
@@ -64,6 +76,15 @@ mod tests {
         let filtered = filter_entries(&entries, "test");
         assert_eq!(filtered.len(), 1);
         assert_eq!(filtered[0].name, "Test.txt");
+    }
+
+    #[test]
+    fn test_accent_insensitive() {
+        let entries = vec![make_entry("Música"), make_entry("Vídeos"), make_entry("año.txt")];
+        assert_eq!(filter_entries(&entries, "musica")[0].name, "Música");
+        assert_eq!(filter_entries(&entries, "VIDEO")[0].name, "Vídeos");
+        assert_eq!(filter_entries(&entries, "ano")[0].name, "año.txt");
+        assert_eq!(filter_entries(&entries, "mús").len(), 1);
     }
 
     #[test]

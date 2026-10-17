@@ -2,23 +2,18 @@ use anyhow::Result;
 use crossterm::event::{KeyEvent, MouseEvent};
 use ratatui::layout::Rect;
 use std::path::PathBuf;
-use std::sync::Arc;
 use tokio::sync::mpsc;
-use tracing::{debug, info};
+use tracing::debug;
 
 use tlacuache_tui_core::{
-    config::{Config, GeneralConfig, PreviewConfig, TerminalConfig, ThemeConfig, ViewMode},
-    entry::FileEntry,
-    filter::filter_entries,
-    history::History,
-    sort::{sort_entries, SortBy, SortOrder},
+    config::{Config, ViewMode},
+    sort::{SortBy, SortOrder},
 };
 
 use crate::event_handler::AppEvent;
 use crate::layout::FocusArea;
 use crate::ui::sidebar::Sidebar;
-use crate::ui::tab_page::TabPage;
-use crate::ui::views::miller_view::MillerView;
+use crate::ui::tab_page::{PathBarResult, TabPage};
 
 /// Global application state
 pub struct App {
@@ -26,7 +21,7 @@ pub struct App {
     pub config: Config,
     /// Left panel (always present)
     pub left_panel: Panel,
-    /// Right panel (optional, shown in dual-pane mode)
+    /// Right panel (kept while hidden so its tabs survive F3)
     pub right_panel: Option<Panel>,
     /// Which panel currently has focus (0 = left, 1 = right)
     pub active_panel_index: usize,
@@ -34,10 +29,6 @@ pub struct App {
     pub sidebar: Sidebar,
     /// Whether sidebar is visible
     pub sidebar_visible: bool,
-    /// Whether terminal is visible in active panel
-    pub terminal_visible: bool,
-    /// Terminal height ratio (0.0 to 1.0)
-    pub terminal_height_ratio: f32,
     /// Preview position for panels
     pub preview_position: crate::layout::PreviewPosition,
     /// Whether preview is visible
@@ -54,10 +45,6 @@ pub struct App {
     pub size: Rect,
     /// Show hidden files
     pub show_hidden: bool,
-    /// Current filter query
-    pub filter_query: String,
-    /// Whether filter mode is active
-    pub filter_active: bool,
     /// Status message to display
     pub status_message: Option<String>,
     /// Status message timestamp
@@ -75,7 +62,6 @@ impl App {
         } else {
             None
         };
-
         let right_panel_present = right_panel.is_some();
 
         Ok(Self {
@@ -85,8 +71,6 @@ impl App {
             active_panel_index: 0,
             sidebar: Sidebar::new(),
             sidebar_visible: true,
-            terminal_visible: false,
-            terminal_height_ratio: 0.3,
             preview_position: crate::layout::PreviewPosition::Bottom,
             preview_visible: true,
             focus: FocusArea::LeftPanel,
@@ -95,8 +79,6 @@ impl App {
             dual_pane: right_panel_present,
             size: Rect::default(),
             show_hidden: false,
-            filter_query: String::new(),
-            filter_active: false,
             status_message: None,
             status_timestamp: None,
         })
@@ -127,7 +109,7 @@ impl App {
     /// Get the inactive panel (for copy/move operations)
     pub fn inactive_panel(&self) -> Option<&Panel> {
         if self.active_panel_index == 0 {
-            self.right_panel.as_ref()
+            self.right_panel.as_ref().filter(|_| self.dual_pane)
         } else {
             Some(&self.left_panel)
         }
@@ -136,10 +118,19 @@ impl App {
     /// Get mutable reference to the inactive panel
     pub fn inactive_panel_mut(&mut self) -> Option<&mut Panel> {
         if self.active_panel_index == 0 {
-            self.right_panel.as_mut()
+            if self.dual_pane {
+                self.right_panel.as_mut()
+            } else {
+                None
+            }
         } else {
             Some(&mut self.left_panel)
         }
+    }
+
+    /// Whether the right panel is currently shown
+    fn right_panel_shown(&self) -> bool {
+        self.dual_pane && self.right_panel.is_some()
     }
 
     /// Focus area corresponding to the active panel
@@ -151,28 +142,33 @@ impl App {
         }
     }
 
+    /// Make the given panel (0 = left, 1 = right) active and focused
+    fn focus_panel(&mut self, index: usize) {
+        if index == 1 && !self.right_panel_shown() {
+            return;
+        }
+        self.active_panel_index = index;
+        self.focus = self.active_panel_focus();
+    }
+
     /// Switch focus between panels
     pub fn toggle_panel_focus(&mut self) {
-        if self.dual_pane && self.right_panel.is_some() {
-            self.active_panel_index = 1 - self.active_panel_index;
-            self.focus = match self.active_panel_index {
-                0 => FocusArea::LeftPanel,
-                1 => FocusArea::RightPanel,
-                _ => FocusArea::LeftPanel,
-            };
+        if self.right_panel_shown() {
+            self.focus_panel(1 - self.active_panel_index);
         }
     }
 
-    /// Toggle dual-pane mode
+    /// Toggle dual-pane mode; the right panel keeps its tabs while hidden
     pub fn toggle_dual_pane(&mut self) {
         self.dual_pane = !self.dual_pane;
         if !self.dual_pane {
-            self.right_panel = None;
-            self.active_panel_index = 0;
-            self.focus = FocusArea::LeftPanel;
+            if self.active_panel_index == 1 {
+                self.focus_panel(0);
+            }
         } else if self.right_panel.is_none() {
-            let home_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
-            if let Ok(panel) = Panel::new(home_dir, self.config.general.default_view) {
+            let start = self.active_panel().active_tab().current_path.clone();
+            if let Ok(mut panel) = Panel::new(start, self.config.general.default_view) {
+                let _ = panel.refresh(self.show_hidden);
                 self.right_panel = Some(panel);
             }
         }
@@ -181,25 +177,31 @@ impl App {
     /// Toggle sidebar visibility
     pub fn toggle_sidebar(&mut self) {
         self.sidebar_visible = !self.sidebar_visible;
-        if self.sidebar_visible {
-            self.focus = FocusArea::Sidebar;
-        } else {
-            self.focus = match self.active_panel_index {
-                0 => FocusArea::LeftPanel,
-                1 => FocusArea::RightPanel,
-                _ => FocusArea::LeftPanel,
-            };
+        if !self.sidebar_visible && self.focus == FocusArea::Sidebar {
+            self.focus = self.active_panel_focus();
         }
     }
 
-    /// Toggle terminal visibility
+    /// Toggle terminal visibility in the active panel
     pub fn toggle_terminal(&mut self) {
-        self.terminal_visible = !self.terminal_visible;
+        let panel = self.active_panel_mut();
+        panel.terminal_visible = !panel.terminal_visible;
     }
 
     /// Toggle preview visibility
     pub fn toggle_preview(&mut self) {
         self.preview_visible = !self.preview_visible;
+    }
+
+    /// Toggle hidden files in every tab of both panels
+    pub fn toggle_hidden(&mut self) {
+        self.show_hidden = !self.show_hidden;
+        let show_hidden = self.show_hidden;
+        let _ = self.left_panel.refresh(show_hidden);
+        if let Some(panel) = self.right_panel.as_mut() {
+            let _ = panel.refresh(show_hidden);
+        }
+        self.set_status(if show_hidden { "Mostrando archivos ocultos" } else { "Ocultando archivos ocultos" }.to_string());
     }
 
     /// Set the window size
@@ -210,115 +212,120 @@ impl App {
     /// Handle a key event
     pub fn handle_key_event(&mut self, key: KeyEvent) -> Result<()> {
         debug!("Key event: {:?}", key);
+        use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 
-        // Handle filter mode keys first
-        if self.filter_active {
-            return self.handle_filter_key(key);
+        if key.kind == KeyEventKind::Release {
+            return Ok(());
         }
 
-        // Handle global keys
-        use crossterm::event::{KeyCode, KeyModifiers};
+        if key.code == KeyCode::Char('q') && key.modifiers == KeyModifiers::CONTROL {
+            self.should_quit = true;
+            return Ok(());
+        }
+
+        // The path bar captures every other key while it is being edited
+        if self.focus == FocusArea::PathBar {
+            return self.handle_path_bar_key(key);
+        }
+
         match (key.code, key.modifiers) {
-            (KeyCode::Char('q'), KeyModifiers::CONTROL) => {
-                self.should_quit = true;
-            }
-            (KeyCode::F(3), KeyModifiers::NONE) => {
-                self.toggle_dual_pane();
-            }
-            (KeyCode::F(4), KeyModifiers::NONE) => {
-                self.toggle_terminal();
-            }
-            (KeyCode::F(9), KeyModifiers::NONE) => {
-                self.toggle_sidebar();
-            }
+            (KeyCode::F(3), KeyModifiers::NONE) => self.toggle_dual_pane(),
+            (KeyCode::F(4), KeyModifiers::NONE) => self.toggle_terminal(),
+            (KeyCode::F(9), KeyModifiers::NONE) => self.toggle_sidebar(),
             (KeyCode::Tab, KeyModifiers::NONE) => {
-                self.toggle_panel_focus();
+                if self.focus == FocusArea::Sidebar {
+                    self.focus = self.active_panel_focus();
+                } else {
+                    self.toggle_panel_focus();
+                }
             }
-            (KeyCode::Char('h'), KeyModifiers::CONTROL) => {
-                self.show_hidden = !self.show_hidden;
-                self.refresh_active_panel()?;
+            (KeyCode::Char('d'), KeyModifiers::ALT) => {
+                if self.sidebar_visible {
+                    self.focus = FocusArea::Sidebar;
+                }
             }
-            (KeyCode::Char('l'), KeyModifiers::CONTROL) => {
-                self.filter_active = true;
-                self.filter_query.clear();
-                self.focus = FocusArea::Filter;
+            (KeyCode::Char('l'), KeyModifiers::ALT) => self.focus_panel(0),
+            (KeyCode::Char('r'), KeyModifiers::ALT) => self.focus_panel(1),
+            (KeyCode::Char('h'), KeyModifiers::CONTROL) | (KeyCode::Char('.'), KeyModifiers::ALT) => {
+                self.toggle_hidden();
             }
-            (KeyCode::Char('1'), KeyModifiers::CONTROL) => {
-                self.set_view_mode(ViewMode::Columns)?;
+            (KeyCode::Char('l'), KeyModifiers::CONTROL) | (KeyCode::Char('p'), KeyModifiers::ALT) => {
+                self.focus = FocusArea::PathBar;
+                self.active_panel_mut().active_tab_mut().start_path_edit();
             }
-            (KeyCode::Char('2'), KeyModifiers::CONTROL) => {
-                self.set_view_mode(ViewMode::List)?;
-            }
-            (KeyCode::Char('3'), KeyModifiers::CONTROL) => {
-                self.set_view_mode(ViewMode::Icons)?;
-            }
+            (KeyCode::Char('1'), KeyModifiers::CONTROL) => self.set_view_mode(ViewMode::Columns)?,
+            (KeyCode::Char('2'), KeyModifiers::CONTROL) => self.set_view_mode(ViewMode::List)?,
+            (KeyCode::Char('3'), KeyModifiers::CONTROL) => self.set_view_mode(ViewMode::Icons)?,
             (KeyCode::Char('t'), KeyModifiers::CONTROL) => {
-                let default_view = self.config.general.default_view;
-                self.active_panel_mut()
-                    .new_tab(default_view)?;
+                let show_hidden = self.show_hidden;
+                self.active_panel_mut().new_tab(show_hidden);
             }
-            (KeyCode::Char('w'), KeyModifiers::CONTROL) => {
-                self.active_panel_mut().close_current_tab();
-            }
-            (KeyCode::BackTab, KeyModifiers::NONE) => {
-                // Shift+Tab - handled by panel for tab navigation
-                self.active_panel_mut().handle_key(key)?;
-            }
-            (KeyCode::Esc, KeyModifiers::NONE) => {
-                // Clear filter or exit filter mode
-                if self.filter_active {
-                    self.filter_active = false;
-                    self.filter_query.clear();
-                    self.refresh_active_panel()?;
-                }
-            }
-            _ => {
-                // Delegate to focused component
-                match self.focus {
-                    FocusArea::LeftPanel | FocusArea::RightPanel => {
-                        self.active_panel_mut().handle_key(key)?;
-                    }
-                    FocusArea::Sidebar => {
-                        self.sidebar.handle_key(key)?;
-                    }
-                    FocusArea::Filter => {
-                        self.handle_filter_key(key)?;
-                    }
-                    FocusArea::PathBar => {
-                        self.active_panel_mut().handle_path_bar_key(key)?;
-                    }
-                    FocusArea::Terminal => {
-                        // Terminal keys are handled by the PTY
-                    }
-                }
-            }
+            (KeyCode::Char('w'), KeyModifiers::CONTROL) => self.active_panel_mut().close_current_tab(),
+            (KeyCode::PageDown, KeyModifiers::CONTROL) => self.active_panel_mut().next_tab(),
+            (KeyCode::PageUp, KeyModifiers::CONTROL) => self.active_panel_mut().prev_tab(),
+            _ => match self.focus {
+                FocusArea::LeftPanel | FocusArea::RightPanel => self.handle_panel_key(key),
+                FocusArea::Sidebar => self.handle_sidebar_key(key)?,
+                FocusArea::PathBar | FocusArea::Terminal => {}
+            },
         }
         Ok(())
     }
 
-    /// Handle keys when filter is active
-    fn handle_filter_key(&mut self, key: KeyEvent) -> Result<()> {
+    /// Keys for the focused panel: quick filter (type to filter) and navigation
+    fn handle_panel_key(&mut self, key: KeyEvent) {
         use crossterm::event::{KeyCode, KeyModifiers};
-        match (key.code, key.modifiers) {
-            (KeyCode::Esc, KeyModifiers::NONE) => {
-                self.filter_active = false;
-                self.filter_query.clear();
-                self.focus = self.active_panel_focus();
-                self.refresh_active_panel()?;
+        let tab = self.active_panel_mut().active_tab_mut();
+        let filtering = !tab.filter_query.is_empty();
+
+        let result = match (key.code, key.modifiers) {
+            (KeyCode::Esc, _) => {
+                tab.clear_filter();
+                Ok(())
             }
-            (KeyCode::Backspace, KeyModifiers::NONE) => {
-                self.filter_query.pop();
-                self.refresh_active_panel()?;
+            (KeyCode::Backspace, KeyModifiers::NONE) if filtering => {
+                tab.pop_filter_char();
+                Ok(())
             }
-            (KeyCode::Char(c), KeyModifiers::NONE) => {
-                self.filter_query.push(c);
-                self.refresh_active_panel()?;
+            (KeyCode::Backspace, KeyModifiers::NONE) => tab.go_up(),
+            (KeyCode::Char(' '), KeyModifiers::NONE) if !filtering => {
+                self.toggle_preview();
+                Ok(())
             }
-            (KeyCode::Char(c), KeyModifiers::SHIFT) => {
-                self.filter_query.push(c);
-                self.refresh_active_panel()?;
+            (KeyCode::Char(c), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
+                tab.push_filter_char(c);
+                Ok(())
             }
-            _ => {}
+            _ => tab.handle_key(key),
+        };
+
+        if let Err(e) = result {
+            self.set_status(e.to_string());
+        }
+    }
+
+    /// Keys for the path bar being edited in the active tab
+    fn handle_path_bar_key(&mut self, key: KeyEvent) -> Result<()> {
+        match self.active_panel_mut().active_tab_mut().handle_path_bar_key(key) {
+            Ok(PathBarResult::Continue) => {}
+            Ok(PathBarResult::Close) => self.focus = self.active_panel_focus(),
+            Err(e) => self.set_status(e.to_string()),
+        }
+        Ok(())
+    }
+
+    /// Keys for the sidebar; Enter opens the selected place in the active panel
+    fn handle_sidebar_key(&mut self, key: KeyEvent) -> Result<()> {
+        use crossterm::event::KeyCode;
+        if key.code == KeyCode::Esc {
+            self.focus = self.active_panel_focus();
+            return Ok(());
+        }
+        if let Some(path) = self.sidebar.handle_key(key)? {
+            match self.navigate_to(path) {
+                Ok(()) => self.focus = self.active_panel_focus(),
+                Err(e) => self.set_status(e.to_string()),
+            }
         }
         Ok(())
     }
@@ -336,13 +343,10 @@ impl App {
         Ok(())
     }
 
-    /// Refresh the active panel's content
+    /// Re-read the active panel's directory
     pub fn refresh_active_panel(&mut self) -> Result<()> {
         let show_hidden = self.show_hidden;
-        let filter_query = self.filter_query.clone();
-        let panel = self.active_panel_mut();
-        panel.refresh(show_hidden, &filter_query)?;
-        Ok(())
+        self.active_panel_mut().active_tab_mut().refresh(show_hidden)
     }
 
     /// Navigate to a path in the active panel
@@ -443,13 +447,15 @@ impl Panel {
         &mut self.tabs[self.active_tab_index]
     }
 
-    /// Create a new tab
-    pub fn new_tab(&mut self, _view_mode: ViewMode) -> Result<()> {
+    /// Open a new tab at the current tab's directory
+    pub fn new_tab(&mut self, show_hidden: bool) {
         let current_path = self.active_tab().current_path.clone();
-        let tab = TabPage::new(current_path);
+        let mut tab = TabPage::new(current_path);
+        if show_hidden {
+            let _ = tab.refresh(true);
+        }
         self.tabs.push(tab);
         self.active_tab_index = self.tabs.len() - 1;
-        Ok(())
     }
 
     /// Close the current tab
@@ -487,16 +493,6 @@ impl Panel {
         Ok(())
     }
 
-    /// Handle key event for this panel
-    pub fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> Result<()> {
-        self.active_tab_mut().handle_key(key)
-    }
-
-    /// Handle path bar key event
-    pub fn handle_path_bar_key(&mut self, key: crossterm::event::KeyEvent) -> Result<()> {
-        self.active_tab_mut().handle_path_bar_key(key)
-    }
-
     /// Navigate to a path
     pub fn navigate_to(&mut self, path: PathBuf) -> Result<()> {
         self.active_tab_mut().navigate_to(path)
@@ -517,9 +513,12 @@ impl Panel {
         self.active_tab_mut().go_forward()
     }
 
-    /// Refresh panel content
-    pub fn refresh(&mut self, show_hidden: bool, filter: &str) -> Result<()> {
-        self.active_tab_mut().refresh(show_hidden, filter)
+    /// Re-read every tab with the given hidden-file setting
+    pub fn refresh(&mut self, show_hidden: bool) -> Result<()> {
+        for tab in &mut self.tabs {
+            let _ = tab.refresh(show_hidden);
+        }
+        Ok(())
     }
 
     /// Update panel state

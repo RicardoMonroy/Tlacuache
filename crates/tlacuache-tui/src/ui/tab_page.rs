@@ -1,29 +1,45 @@
 //! Tab page implementation
 
 use anyhow::Result;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::fs as std_fs;
-use std::io;
-use std::str::FromStr;
-use time::{macros::format_description, OffsetDateTime};
+use time::{macros::format_description, OffsetDateTime, UtcOffset};
 use tlacuache_tui_core::{
+    age::calculate_age,
     config::ViewMode,
-    entry::FileEntry,
-    entry::FileType,
+    entry::{FileEntry, FileType},
+    filter::filter_entries,
+    fs::format_bytes,
     history::History,
+    sort::sort_entries,
 };
-use uuid::Uuid;
 
 use ratatui::{
-    layout::Rect,
-    Frame,
+    layout::{Alignment, Constraint, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, StatefulWidget, Tabs, Table, TableState, Cell, Row},
+    widgets::{Cell, Paragraph, Row, Table, TableState},
+    Frame,
 };
 
-use crate::layout::{FocusArea, calculate_panel_layout};
+/// Local UTC offset, computed once.
+///
+/// `time` can only query the local offset while the process is single-threaded,
+/// so this must first be called before any thread is spawned (the first
+/// `TabPage::new` during `App::new` does it). Falls back to UTC.
+fn local_offset() -> UtcOffset {
+    static OFFSET: OnceLock<UtcOffset> = OnceLock::new();
+    *OFFSET.get_or_init(|| UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC))
+}
+
+/// Result of handling a key while the path bar is being edited
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathBarResult {
+    /// Still editing
+    Continue,
+    /// Editing finished (navigated or cancelled)
+    Close,
+}
 
 /// Represents a single tab with its content and state
 pub struct TabPage {
@@ -31,379 +47,593 @@ pub struct TabPage {
     pub current_path: PathBuf,
     /// History of visited directories
     pub history: History,
-    /// Currently displayed files
+    /// All entries of the current directory (sorted, hidden files already excluded)
+    pub all_files: Vec<FileEntry>,
+    /// Entries currently displayed (after quick filter)
     pub files: Vec<FileEntry>,
-    /// Currently selected file index
+    /// Currently selected file index (into `files`)
     pub selected_index: usize,
     /// Current view mode
-    pub view_mode: tlacuache_tui_core::config::ViewMode,
+    pub view_mode: ViewMode,
     /// Whether to show hidden files
     pub show_hidden: bool,
-    /// Current filter string
+    /// Quick filter query
     pub filter_query: String,
     /// Tab title
     pub title: String,
-    /// Cached token for gio initialization (if needed)
-    #[doc(hidden)]
-    pub _gio_token: OnceLock<()>,
+    /// Editable path bar text, `Some` while editing
+    pub path_input: Option<String>,
+    /// Error from the last directory read, if any
+    pub load_error: Option<String>,
+    /// Table state (keeps scroll offset between frames)
+    table_state: TableState,
+    /// Visible rows in the file list, updated on render (for PageUp/PageDown)
+    page_size: usize,
 }
 
 impl TabPage {
-    /// Create a new tab page
+    /// Create a new tab page and load its directory
     pub fn new(start_path: PathBuf) -> Self {
         let mut history = History::new();
         history.push(start_path.clone(), None);
-        
-        let title = start_path.file_name()
-            .unwrap_or_else(|| std::ffi::OsStr::new("/"))
-            .to_string_lossy()
-            .to_string();
-        
+
         let mut tab = Self {
+            title: title_for(&start_path),
             current_path: start_path,
             history,
+            all_files: Vec::new(),
             files: Vec::new(),
             selected_index: 0,
-            view_mode: tlacuache_tui_core::config::ViewMode::Columns,
+            view_mode: ViewMode::Columns,
             show_hidden: false,
             filter_query: String::new(),
-            title,
-            _gio_token: OnceLock::new(),
+            path_input: None,
+            load_error: None,
+            table_state: TableState::default(),
+            page_size: 10,
         };
-        // Load initial directory contents
-        let _ = tab.refresh(false, "");
+        let _ = tab.reload();
         tab
     }
-    
-    /// Get the mutable active tab
-    pub fn active_tab_mut(&mut self) -> &mut Self {
-        self
-    }
-    
+
     /// Set view mode
     pub fn set_view_mode(&mut self, mode: ViewMode) -> Result<()> {
         self.view_mode = mode;
         Ok(())
     }
-    
-    /// Handle key event
+
+    /// Currently selected entry
+    pub fn selected_entry(&self) -> Option<&FileEntry> {
+        self.files.get(self.selected_index)
+    }
+
+    /// Handle a navigation key event
     pub fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> Result<()> {
         use crossterm::event::{KeyCode, KeyModifiers};
         match (key.code, key.modifiers) {
-            (KeyCode::Up, KeyModifiers::NONE) => {
-                if self.selected_index > 0 {
-                    self.selected_index -= 1;
-                }
-            }
-            (KeyCode::Down, KeyModifiers::NONE) => {
-                if self.selected_index + 1 < self.files.len() {
-                    self.selected_index += 1;
-                }
+            (KeyCode::Up, KeyModifiers::NONE) => self.move_selection(-1),
+            (KeyCode::Down, KeyModifiers::NONE) => self.move_selection(1),
+            (KeyCode::PageUp, KeyModifiers::NONE) => self.move_selection(-(self.page_size as isize)),
+            (KeyCode::PageDown, KeyModifiers::NONE) => self.move_selection(self.page_size as isize),
+            (KeyCode::Home, KeyModifiers::NONE) => self.selected_index = 0,
+            (KeyCode::End, KeyModifiers::NONE) => {
+                self.selected_index = self.files.len().saturating_sub(1);
             }
             (KeyCode::Enter, KeyModifiers::NONE) => {
-                if let Some(entry) = self.files.get(self.selected_index) {
-                    if entry.file_type.is_dir() {
-                        self.navigate_to(PathBuf::from(entry.path.clone()))?;
+                if let Some(entry) = self.selected_entry() {
+                    if entry.file_type.is_dir() || Path::new(&entry.path).is_dir() {
+                        let path = PathBuf::from(&entry.path);
+                        self.navigate_to(path)?;
                     }
                 }
             }
-            (KeyCode::Backspace, KeyModifiers::NONE) => {
-                self.go_up()?;
-            }
+            (KeyCode::Up, KeyModifiers::ALT) => self.go_up()?,
+            (KeyCode::Left, KeyModifiers::ALT) => self.go_back()?,
+            (KeyCode::Right, KeyModifiers::ALT) => self.go_forward()?,
             _ => {}
         }
         Ok(())
     }
-    
-    /// Handle path bar key event
-    pub fn handle_path_bar_key(&mut self, _key: crossterm::event::KeyEvent) -> Result<()> {
-        // Path bar handling would go here
-        Ok(())
-    }
-    
-    /// Navigate to a path
-    pub fn navigate_to(&mut self, path: PathBuf) -> Result<()> {
-        if path.is_dir() {
-            self.history.push(path.clone(), Some(self.selected_index));
-            self.current_path = path;
-            let title = self.current_path.file_name()
-                .unwrap_or_else(|| std::ffi::OsStr::new("/"))
-                .to_string_lossy()
-                .to_string();
-            self.title = title;
+
+    /// Move the selection by `delta` rows, clamped to the list
+    fn move_selection(&mut self, delta: isize) {
+        if self.files.is_empty() {
             self.selected_index = 0;
-            // Trigger refresh to load new directory contents
-            let show_hidden = self.show_hidden;
-            let filter_query = self.filter_query.clone();
-            let _ = self.refresh(show_hidden, &filter_query);
+            return;
         }
+        let max = self.files.len() as isize - 1;
+        self.selected_index = (self.selected_index as isize + delta).clamp(0, max) as usize;
+    }
+
+    /// Start editing the path bar
+    pub fn start_path_edit(&mut self) {
+        let mut text = self.current_path.to_string_lossy().to_string();
+        if !text.ends_with('/') {
+            text.push('/');
+        }
+        self.path_input = Some(text);
+    }
+
+    /// Handle a key while the path bar is being edited.
+    ///
+    /// Returns an error (and keeps editing) when Enter is pressed on a path
+    /// that is not a directory.
+    pub fn handle_path_bar_key(&mut self, key: crossterm::event::KeyEvent) -> Result<PathBarResult> {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        let Some(input) = self.path_input.as_mut() else {
+            return Ok(PathBarResult::Close);
+        };
+        match (key.code, key.modifiers) {
+            (KeyCode::Esc, _) => {
+                self.path_input = None;
+                return Ok(PathBarResult::Close);
+            }
+            (KeyCode::Enter, _) => {
+                let text = input.clone();
+                let target = self.resolve_input_path(&text);
+                self.navigate_to(target)?;
+                self.path_input = None;
+                return Ok(PathBarResult::Close);
+            }
+            (KeyCode::Backspace, _) => {
+                input.pop();
+            }
+            (KeyCode::Char('u'), KeyModifiers::CONTROL) => input.clear(),
+            (KeyCode::Char(c), KeyModifiers::NONE | KeyModifiers::SHIFT) => input.push(c),
+            _ => {}
+        }
+        Ok(PathBarResult::Continue)
+    }
+
+    /// Resolve path bar text: expands `~` and makes relative paths relative to the current dir
+    fn resolve_input_path(&self, input: &str) -> PathBuf {
+        let input = input.trim();
+        let path = if input == "~" {
+            dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
+        } else if let Some(rest) = input.strip_prefix("~/") {
+            dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")).join(rest)
+        } else {
+            PathBuf::from(input)
+        };
+        if path.is_absolute() {
+            path
+        } else {
+            self.current_path.join(path)
+        }
+    }
+
+    /// Navigate to a directory, recording it in the history
+    pub fn navigate_to(&mut self, path: PathBuf) -> Result<()> {
+        if !path.is_dir() {
+            anyhow::bail!("No es una carpeta: {}", path.display());
+        }
+        let path = path.canonicalize().unwrap_or(path);
+        self.history.update_selected_index(Some(self.selected_index));
+        self.history.push(path.clone(), None);
+        self.set_path(path);
+        self.selected_index = 0;
         Ok(())
     }
-    
-    /// Go up one directory
+
+    /// Change the current directory without touching the history
+    fn set_path(&mut self, path: PathBuf) {
+        self.title = title_for(&path);
+        self.current_path = path;
+        self.filter_query.clear();
+        *self.table_state.offset_mut() = 0;
+        let _ = self.reload();
+    }
+
+    /// Go up one directory, keeping the folder we came from selected
     pub fn go_up(&mut self) -> Result<()> {
-        if let Some(parent) = self.current_path.parent() {
-            self.navigate_to(parent.to_path_buf())?;
+        let child = self.current_path.file_name().map(|n| n.to_string_lossy().to_string());
+        if let Some(parent) = self.current_path.parent().map(Path::to_path_buf) {
+            self.navigate_to(parent)?;
+            if let Some(child) = child {
+                self.select_name(&child);
+            }
         }
         Ok(())
     }
-    
+
     /// Go back in history
     pub fn go_back(&mut self) -> Result<()> {
-        if let Some(path) = self.history.go_back() {
-            let path_clone = path.clone();
-            self.current_path = path_clone;
-            let title = self.current_path.file_name()
-                .unwrap_or_else(|| std::ffi::OsStr::new("/"))
-                .to_string_lossy()
-                .to_string();
-            self.title = title;
-            // Get selected index from history entry
-            if let Some(entry) = self.history.current_entry() {
-                self.selected_index = entry.selected_index.unwrap_or(0);
-            }
-            // Trigger refresh to load directory contents
-            let show_hidden = self.show_hidden;
-            let filter_query = self.filter_query.clone();
-            let _ = self.refresh(show_hidden, &filter_query);
+        self.history.update_selected_index(Some(self.selected_index));
+        if let Some(path) = self.history.go_back().cloned() {
+            self.restore_from_history(path);
         }
         Ok(())
     }
-    
+
     /// Go forward in history
     pub fn go_forward(&mut self) -> Result<()> {
-        if let Some(path) = self.history.go_forward() {
-            let path_clone = path.clone();
-            self.current_path = path_clone;
-            let title = self.current_path.file_name()
-                .unwrap_or_else(|| std::ffi::OsStr::new("/"))
-                .to_string_lossy()
-                .to_string();
-            self.title = title;
-            // Get selected index from history entry
-            if let Some(entry) = self.history.current_entry() {
-                self.selected_index = entry.selected_index.unwrap_or(0);
-            }
-            // Trigger refresh to load directory contents
-            let show_hidden = self.show_hidden;
-            let filter_query = self.filter_query.clone();
-            let _ = self.refresh(show_hidden, &filter_query);
+        self.history.update_selected_index(Some(self.selected_index));
+        if let Some(path) = self.history.go_forward().cloned() {
+            self.restore_from_history(path);
         }
         Ok(())
     }
-    
-    /// Refresh panel content by loading directory listing
-    pub fn refresh(&mut self, show_hidden: bool, filter: &str) -> Result<()> {
-        self.show_hidden = show_hidden;
-        self.filter_query = filter.to_string();
-        
 
-        
-        // Synchronous directory listing using std::fs
+    fn restore_from_history(&mut self, path: PathBuf) {
+        self.set_path(path);
+        let index = self.history.current_entry().and_then(|e| e.selected_index).unwrap_or(0);
+        self.selected_index = index.min(self.files.len().saturating_sub(1));
+    }
+
+    /// Select the entry with the given name, if present
+    pub fn select_name(&mut self, name: &str) {
+        if let Some(i) = self.files.iter().position(|e| e.name == name) {
+            self.selected_index = i;
+        }
+    }
+
+    /// Change hidden-file visibility and reload, keeping the selection by name
+    pub fn refresh(&mut self, show_hidden: bool) -> Result<()> {
+        self.show_hidden = show_hidden;
+        let selected = self.selected_entry().map(|e| e.name.clone());
+        let result = self.reload();
+        if let Some(name) = selected {
+            self.select_name(&name);
+        }
+        result
+    }
+
+    /// Re-read the current directory
+    fn reload(&mut self) -> Result<()> {
+        self.load_error = None;
         let mut entries = Vec::new();
-        match std::fs::read_dir(&self.current_path) {
-            Ok(read_dir) => {
-                for entry in read_dir.flatten() {
-                    let path = entry.path();
-                    let file_name = path.file_name()
-                        .map(|n| n.to_string_lossy().to_string())
-                        .unwrap_or_default();
-                    
-                    // Skip hidden files if not show_hidden
-                    if !show_hidden && file_name.starts_with('.') {
-                        continue;
-                    }
-                    
-                    // Get metadata
-                    let metadata = match entry.metadata() {
-                        Ok(meta) => meta,
-                        Err(_) => continue,
-                    };
-                    
-                    // Determine file type
-                    let file_type = tlacuache_tui_core::entry::FileType::from_file_type(metadata.file_type());
-                    
-                    // Basic FileEntry fields
-                    let file_entry = tlacuache_tui_core::entry::FileEntry {
-                        id: uuid::Uuid::new_v4(),
-                        name: file_name.clone(),
-                        path: path.to_string_lossy().to_string(),
-                        size: if file_type == tlacuache_tui_core::entry::FileType::File {
-                            metadata.len()
-                        } else {
-                            0
-                        },
-                        modified: OffsetDateTime::from(metadata.modified().unwrap_or_else(|_| std::time::SystemTime::now())),
-                        created: metadata.created().ok().map(OffsetDateTime::from),
-                        file_type,
-                        is_hidden: file_name.starts_with('.'),
-                        mime_type: None,
-                        mode: None,
-                        owner: None,
-                        group: None,
-                        inode: None,
-                    };
-                    
-                    entries.push(file_entry);
-                }
-            }
+        let read_dir = match std::fs::read_dir(&self.current_path) {
+            Ok(read_dir) => read_dir,
             Err(e) => {
-                // On error, clear files and return error
+                self.all_files.clear();
                 self.files.clear();
-                return Err(anyhow::anyhow!("Failed to read directory: {}", e));
+                self.selected_index = 0;
+                self.load_error = Some(e.to_string());
+                return Err(anyhow::anyhow!("No se pudo leer la carpeta: {}", e));
             }
+        };
+
+        for entry in read_dir.flatten() {
+            let path = entry.path();
+            let file_name = entry.file_name().to_string_lossy().to_string();
+
+            if !self.show_hidden && file_name.starts_with('.') {
+                continue;
+            }
+
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+            let file_type = FileType::from_file_type(metadata.file_type());
+            // Treat symlinks to directories as directories for sorting/navigation
+            let is_dir_link = file_type == FileType::Symlink && path.is_dir();
+
+            entries.push(FileEntry {
+                id: uuid::Uuid::new_v4(),
+                name: file_name.clone(),
+                path: path.to_string_lossy().to_string(),
+                size: if file_type == FileType::File { metadata.len() } else { 0 },
+                modified: OffsetDateTime::from(
+                    metadata.modified().unwrap_or_else(|_| std::time::SystemTime::now()),
+                ),
+                created: metadata.created().ok().map(OffsetDateTime::from),
+                file_type: if is_dir_link { FileType::Directory } else { file_type },
+                is_hidden: file_name.starts_with('.'),
+                mime_type: None,
+                mode: None,
+                owner: None,
+                group: None,
+                inode: None,
+            });
         }
-        
-        // Apply filter if any
-        if !filter.is_empty() {
-            entries.retain(|entry| entry.matches_filter(filter));
-        }
-        
-        // Sort entries (basic sort by name for now)
-        entries.sort_by(|a, b| a.name.cmp(&b.name));
-        
-        // Update files and reset selection
-        self.files = entries;
-        if self.selected_index >= self.files.len() && !self.files.is_empty() {
-            self.selected_index = self.files.len() - 1;
-        } else if self.files.is_empty() {
-            self.selected_index = 0;
-        }
-        
+
+        sort_entries(&mut entries, true);
+        self.all_files = entries;
+        self.apply_filter();
         Ok(())
     }
-    
+
+    /// Recompute `files` from `all_files` and the quick filter
+    fn apply_filter(&mut self) {
+        self.files = filter_entries(&self.all_files, &self.filter_query);
+        if self.selected_index >= self.files.len() {
+            self.selected_index = self.files.len().saturating_sub(1);
+        }
+    }
+
+    /// Append a character to the quick filter
+    pub fn push_filter_char(&mut self, c: char) {
+        self.filter_query.push(c);
+        self.selected_index = 0;
+        self.apply_filter();
+    }
+
+    /// Remove the last character of the quick filter
+    pub fn pop_filter_char(&mut self) {
+        self.filter_query.pop();
+        self.apply_filter();
+    }
+
+    /// Clear the quick filter, keeping the selected entry selected.
+    /// Returns false if there was no filter.
+    pub fn clear_filter(&mut self) -> bool {
+        if self.filter_query.is_empty() {
+            return false;
+        }
+        let selected = self.selected_entry().map(|e| e.name.clone());
+        self.filter_query.clear();
+        self.apply_filter();
+        if let Some(name) = selected {
+            self.select_name(&name);
+        }
+        true
+    }
+
+    /// Path for display, with `$HOME` shortened to `~`
+    pub fn display_path(&self) -> String {
+        if let Some(home) = dirs::home_dir() {
+            if let Ok(rest) = self.current_path.strip_prefix(&home) {
+                return if rest.as_os_str().is_empty() {
+                    "~".to_string()
+                } else {
+                    format!("~/{}", rest.display())
+                };
+            }
+        }
+        self.current_path.display().to_string()
+    }
+
     /// Update panel state
     pub fn update(&mut self) -> Result<()> {
         // Periodic updates (e.g., file monitoring)
         Ok(())
     }
-    
-    /// Render file list in the given area
-    pub fn render_file_list(&mut self, frame: &mut Frame, area: Rect, focus: FocusArea) {
+
+    /// Render the file list (no border; the panel draws it)
+    pub fn render_file_list(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+        self.page_size = area.height.saturating_sub(2).max(1) as usize;
+
         if self.files.is_empty() {
-            let empty = vec![Line::from("No files to display")];
-            let paragraph = Paragraph::new(Text::from(empty))
-                .block(
-                    Block::default()
-                        .title(format!(" {} ", self.title))
-                        .borders(Borders::ALL)
-                        .style(if focus == FocusArea::LeftPanel || focus == FocusArea::RightPanel {
-                            Style::default().fg(Color::Yellow)
-                        } else {
-                            Style::default()
-                        }),
-                );
-            frame.render_widget(paragraph, area);
+            let (msg, style) = if let Some(err) = &self.load_error {
+                (format!("No se pudo leer la carpeta: {}", err), Style::default().fg(Color::Red))
+            } else if !self.filter_query.is_empty() {
+                (format!("Sin coincidencias para «{}»", self.filter_query), Style::default().fg(Color::DarkGray))
+            } else {
+                ("(carpeta vacía)".to_string(), Style::default().fg(Color::DarkGray))
+            };
+            frame.render_widget(Paragraph::new(msg).style(style).alignment(Alignment::Center), area);
             return;
         }
-        
-        // Create time format for display
+
         let time_format = format_description!("[year]-[month]-[day] [hour]:[minute]");
-        
-        // Create list items
-        let items: Vec<ListItem> = self.files
+        let offset = local_offset();
+        let now = OffsetDateTime::now_utc();
+        let show_date = area.width >= 70;
+
+        let rows: Vec<Row> = self
+            .files
             .iter()
-            .enumerate()
-            .map(|(i, entry)| {
-                let mut lines = Vec::new();
-                
-                // Icon based on file type
-                let icon = match entry.file_type {
-                    tlacuache_tui_core::entry::FileType::Directory => "📁 ",
-                    tlacuache_tui_core::entry::FileType::Symlink => "🔗 ",
-                    tlacuache_tui_core::entry::FileType::File => "📄 ",
-                    _ => "❓ ",
-                };
-                
-                // File name
-                let name = Line::from(format!("{}{}", icon, entry.name));
-                
-                // Size (for files)
-                let size = if entry.file_type == tlacuache_tui_core::entry::FileType::File {
-                    format!("{:>8}", entry.size)
-                } else {
-                    "     <DIR>".to_string()
-                };
-                
-                // Modified date
-                let modified = entry.modified.format(&time_format).unwrap_or_else(|_| "Invalid date".to_string());
-                
-                // Combine into lines
-                lines.push(name);
-                lines.push(Line::from(format!("  {}  {}", size, modified)));
-                
-                // Highlight selected item
-                let style = if i == self.selected_index {
-                    Style::default().bg(Color::DarkGray).fg(Color::White)
+            .map(|entry| {
+                let is_dir = entry.file_type.is_dir();
+                let name_style = if is_dir {
+                    Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD)
+                } else if entry.file_type == FileType::Symlink {
+                    Style::default().fg(Color::Cyan)
                 } else {
                     Style::default()
                 };
-                
-                ListItem::new(lines).style(style)
+                let name = Line::from(vec![
+                    Span::styled(format!("{} ", entry.file_type.icon()), name_style),
+                    Span::styled(entry.name.clone(), name_style),
+                ]);
+                let size = if is_dir { String::new() } else { format_bytes(entry.size) };
+                let age = calculate_age(entry, now).display();
+
+                let mut cells = vec![Cell::from(name), Cell::from(Line::from(size).alignment(Alignment::Right))];
+                if show_date {
+                    let modified = entry
+                        .modified
+                        .to_offset(offset)
+                        .format(&time_format)
+                        .unwrap_or_default();
+                    cells.push(Cell::from(modified));
+                }
+                cells.push(Cell::from(Line::from(age).alignment(Alignment::Right)));
+                Row::new(cells)
             })
             .collect();
-        
-        // Create list with highlight
-        let list = List::new(items)
-            .block(
-                Block::default()
-                    .title(format!(" {} ", self.title))
-                    .borders(Borders::ALL)
-                    .style(if focus == FocusArea::LeftPanel || focus == FocusArea::RightPanel {
-                        Style::default().fg(Color::Yellow)
-                    } else {
-                        Style::default()
-                    }),
-            )
-            .highlight_style(
-                Style::default()
-                    .bg(Color::DarkGray)
-                    .fg(Color::White),
-            )
-            .highlight_symbol("> ");
-        
-        // Render list with state
-        let mut state = ListState::default().with_selected(Some(self.selected_index));
-        frame.render_stateful_widget(list, area, &mut state);
+
+        let header_style = Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD);
+        let mut header = vec![Cell::from("Nombre"), Cell::from(Line::from("Tamaño").alignment(Alignment::Right))];
+        let mut widths = vec![Constraint::Fill(1), Constraint::Length(10)];
+        if show_date {
+            header.push(Cell::from("Modificado"));
+            widths.push(Constraint::Length(16));
+        }
+        header.push(Cell::from(Line::from("Edad").alignment(Alignment::Right)));
+        widths.push(Constraint::Length(5));
+
+        let highlight = if focused {
+            Style::default().fg(Color::Black).bg(Color::Cyan)
+        } else {
+            Style::default().bg(Color::DarkGray)
+        };
+
+        let table = Table::new(rows, widths)
+            .header(Row::new(header).style(header_style))
+            .column_spacing(1)
+            .highlight_style(highlight);
+
+        self.table_state.select(Some(self.selected_index));
+        frame.render_stateful_widget(table, area, &mut self.table_state);
     }
-    
-    /// Render preview in the given area
+
+    /// Render the one-line status bar of the panel
+    pub fn render_status(&self, frame: &mut Frame, area: Rect) {
+        let dim = Style::default().fg(Color::DarkGray);
+        let mut spans = vec![Span::styled(format!(" {} elementos", self.all_files.len()), dim)];
+        if !self.filter_query.is_empty() {
+            spans.push(Span::styled(" · filtro ", dim));
+            spans.push(Span::styled(
+                format!("«{}»", self.filter_query),
+                Style::default().fg(Color::Yellow),
+            ));
+            spans.push(Span::styled(format!(" {} de {}", self.files.len(), self.all_files.len()), dim));
+        }
+        if self.show_hidden {
+            spans.push(Span::styled(" · ocultos visibles", dim));
+        }
+        frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    }
+
+    /// Render the preview area (inside the block drawn by the panel)
     pub fn render_preview(&mut self, frame: &mut Frame, area: Rect) {
-        let block = Block::default()
-            .title("Preview")
-            .borders(Borders::ALL);
-        
-        let empty = vec![Line::from("No preview available")];
-        let paragraph = Paragraph::new(Text::from(empty))
-            .block(block);
-        
-        frame.render_widget(paragraph, area);
+        let label = Style::default().fg(Color::DarkGray);
+        let lines: Vec<Line> = match self.selected_entry() {
+            Some(entry) => {
+                let time_format = format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
+                let modified = entry
+                    .modified
+                    .to_offset(local_offset())
+                    .format(&time_format)
+                    .unwrap_or_default();
+                let kind = match entry.file_type {
+                    FileType::Directory => "Carpeta",
+                    FileType::File => "Archivo",
+                    FileType::Symlink => "Enlace simbólico",
+                    _ => "Especial",
+                };
+                let mut lines = vec![
+                    Line::from(vec![Span::styled("Nombre      ", label), Span::raw(entry.name.clone())]),
+                    Line::from(vec![Span::styled("Tipo        ", label), Span::raw(kind)]),
+                ];
+                if !entry.file_type.is_dir() {
+                    lines.push(Line::from(vec![
+                        Span::styled("Tamaño      ", label),
+                        Span::raw(format!("{} ({} bytes)", format_bytes(entry.size), entry.size)),
+                    ]));
+                }
+                lines.push(Line::from(vec![Span::styled("Modificado  ", label), Span::raw(modified)]));
+                lines
+            }
+            None => vec![Line::from(Span::styled("Nada seleccionado", label))],
+        };
+        frame.render_widget(Paragraph::new(Text::from(lines)), area);
     }
-    
+
     /// Render terminal in the given area
     pub fn render_terminal(&mut self, frame: &mut Frame, area: Rect) {
-        let block = Block::default()
-            .title("Terminal")
-            .borders(Borders::ALL);
-        
-        let empty = vec![Line::from("Terminal not implemented")];
-        let paragraph = Paragraph::new(Text::from(empty))
-            .block(block);
-        
+        let paragraph = Paragraph::new("Terminal no implementada todavía")
+            .style(Style::default().fg(Color::DarkGray));
         frame.render_widget(paragraph, area);
     }
+}
+
+/// Tab title for a path (its last component, or "/")
+fn title_for(path: &Path) -> String {
+    path.file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "/".to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-    
+    use std::fs;
+
+    fn temp_tree() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("zeta")).unwrap();
+        fs::create_dir(dir.path().join("Alfa")).unwrap();
+        fs::write(dir.path().join("b10.txt"), "x").unwrap();
+        fs::write(dir.path().join("b2.txt"), "x").unwrap();
+        fs::write(dir.path().join(".oculto"), "x").unwrap();
+        dir
+    }
+
+    fn names(tab: &TabPage) -> Vec<&str> {
+        tab.files.iter().map(|e| e.name.as_str()).collect()
+    }
+
     #[test]
     fn test_tab_page_creation() {
         let tab = TabPage::new(PathBuf::from("/home/user"));
         assert_eq!(tab.current_path, PathBuf::from("/home/user"));
         assert_eq!(tab.title, "user");
+    }
+
+    #[test]
+    fn test_loads_dirs_first_natural_order_without_hidden() {
+        let dir = temp_tree();
+        let tab = TabPage::new(dir.path().to_path_buf());
+        assert_eq!(names(&tab), ["Alfa", "zeta", "b2.txt", "b10.txt"]);
+    }
+
+    #[test]
+    fn test_show_hidden() {
+        let dir = temp_tree();
+        let mut tab = TabPage::new(dir.path().to_path_buf());
+        tab.refresh(true).unwrap();
+        assert!(names(&tab).contains(&".oculto"));
+    }
+
+    #[test]
+    fn test_filter_and_clear_keeps_selection() {
+        let dir = temp_tree();
+        let mut tab = TabPage::new(dir.path().to_path_buf());
+        tab.push_filter_char('b');
+        tab.push_filter_char('1');
+        assert_eq!(names(&tab), ["b10.txt"]);
+        assert!(tab.clear_filter());
+        assert_eq!(tab.files.len(), 4);
+        assert_eq!(tab.selected_entry().unwrap().name, "b10.txt");
+        assert!(!tab.clear_filter());
+    }
+
+    #[test]
+    fn test_go_up_selects_previous_folder_and_back_restores() {
+        let dir = temp_tree();
+        let root = dir.path().canonicalize().unwrap();
+        let mut tab = TabPage::new(root.clone());
+        tab.navigate_to(root.join("zeta")).unwrap();
+        assert!(tab.filter_query.is_empty());
+        tab.go_up().unwrap();
+        assert_eq!(tab.current_path, root);
+        assert_eq!(tab.selected_entry().unwrap().name, "zeta");
+        tab.go_back().unwrap();
+        assert_eq!(tab.current_path, root.join("zeta"));
+    }
+
+    #[test]
+    fn test_path_bar_relative_and_invalid() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let dir = temp_tree();
+        let root = dir.path().canonicalize().unwrap();
+        let mut tab = TabPage::new(root.clone());
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+
+        tab.path_input = Some(String::new());
+        for c in "Alfa".chars() {
+            tab.handle_path_bar_key(key(KeyCode::Char(c))).unwrap();
+        }
+        assert_eq!(tab.handle_path_bar_key(key(KeyCode::Enter)).unwrap(), PathBarResult::Close);
+        assert_eq!(tab.current_path, root.join("Alfa"));
+
+        tab.path_input = Some("/no/existe".to_string());
+        assert!(tab.handle_path_bar_key(key(KeyCode::Enter)).is_err());
+        assert!(tab.path_input.is_some());
+    }
+
+    #[test]
+    fn test_page_navigation_clamps() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let dir = temp_tree();
+        let mut tab = TabPage::new(dir.path().to_path_buf());
+        tab.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE)).unwrap();
+        assert_eq!(tab.selected_index, 3);
+        tab.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE)).unwrap();
+        assert_eq!(tab.selected_index, 0);
+        tab.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)).unwrap();
+        assert_eq!(tab.selected_index, 0);
     }
 }

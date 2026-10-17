@@ -64,7 +64,8 @@ impl Volume {
     }
 }
 
-fn format_bytes(bytes: u64) -> String {
+/// Format a byte count with binary units (e.g. "1.5 MB")
+pub fn format_bytes(bytes: u64) -> String {
     const UNITS: &[&str] = &["B", "KB", "MB", "GB", "TB", "PB"];
     if bytes == 0 {
         return "0 B".to_string();

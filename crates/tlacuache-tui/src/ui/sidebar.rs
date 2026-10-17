@@ -4,7 +4,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
+    widgets::{Block, Borders, List, ListItem, ListState},
     Frame,
 };
 use std::path::PathBuf;
@@ -43,7 +43,7 @@ impl Sidebar {
         let mut sidebar = Self {
             current_section: SidebarSection::Places,
             selected_index: 0,
-            list_state: ListState::default(),
+            list_state: ListState::default().with_selected(Some(0)),
             places: Vec::new(),
             devices: Vec::new(),
             favorites: Vec::new(),
@@ -225,10 +225,6 @@ impl Sidebar {
 
     /// Handle key event
     pub fn handle_key(&mut self, key: KeyEvent) -> Result<Option<PathBuf>> {
-        if !self.focused {
-            return Ok(None);
-        }
-
         match (key.code, key.modifiers) {
             (KeyCode::Up, KeyModifiers::NONE) => {
                 if self.selected_index > 0 {
@@ -371,38 +367,37 @@ impl Sidebar {
         } else {
             Style::default().fg(Color::DarkGray)
         };
-        
+        let highlight = if focused {
+            Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
+        } else {
+            Style::default().bg(Color::DarkGray)
+        };
+
+        let status_text = match self.current_section {
+            SidebarSection::Places => format!(" {} lugares ", self.places.len()),
+            SidebarSection::Devices => format!(" {} unidades ", self.devices.len()),
+            SidebarSection::Favorites => {
+                let total: usize = self.favorites.iter().map(|g| g.paths.len()).sum();
+                format!(" {} favoritos ", total)
+            }
+        };
+
         let list = List::new(items)
             .block(
                 Block::default()
-                    .title(title)
+                    .title(Line::from(vec![
+                        Span::styled(" ‹", Style::default().fg(Color::DarkGray)),
+                        Span::raw(title),
+                        Span::styled("› ", Style::default().fg(Color::DarkGray)),
+                    ]))
+                    .title_bottom(Line::from(Span::styled(status_text, Style::default().fg(Color::DarkGray))))
                     .borders(Borders::ALL)
                     .border_style(border_style),
             )
-            .highlight_style(
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            )
+            .highlight_style(highlight)
             .highlight_symbol("▶ ");
-        
+
         frame.render_stateful_widget(list, area, &mut self.list_state);
-        
-        // Render status bar at bottom
-        let status_area = Rect::new(area.x, area.y + area.height - 1, area.width, 1);
-        let status_text = match self.current_section {
-            SidebarSection::Places => format!("{} lugares", self.places.len()),
-            SidebarSection::Devices => format!("{} unidades", self.devices.len()),
-            SidebarSection::Favorites => {
-                let total: usize = self.favorites.iter().map(|g| g.paths.len()).sum();
-                format!("{} favoritos", total)
-            }
-        };
-        
-        let status = Paragraph::new(status_text)
-            .style(Style::default().fg(Color::DarkGray).bg(Color::Black));
-        frame.render_widget(status, status_area);
     }
 }
 
