@@ -128,14 +128,6 @@ impl TabPage {
             (KeyCode::End, KeyModifiers::NONE) => {
                 self.selected_index = self.files.len().saturating_sub(1);
             }
-            (KeyCode::Insert, KeyModifiers::NONE) | (KeyCode::Down, KeyModifiers::SHIFT) => {
-                self.toggle_mark();
-                self.move_selection(1);
-            }
-            (KeyCode::Up, KeyModifiers::SHIFT) => {
-                self.toggle_mark();
-                self.move_selection(-1);
-            }
             (KeyCode::Enter, KeyModifiers::NONE) => {
                 if let Some(entry) = self.selected_entry() {
                     if entry.file_type.is_dir() || Path::new(&entry.path).is_dir() {
@@ -144,12 +136,15 @@ impl TabPage {
                     }
                 }
             }
-            (KeyCode::Up, KeyModifiers::ALT) => self.go_up()?,
-            (KeyCode::Left, KeyModifiers::ALT) => self.go_back()?,
-            (KeyCode::Right, KeyModifiers::ALT) => self.go_forward()?,
             _ => {}
         }
         Ok(())
+    }
+
+    /// Mark or unmark the entry under the cursor, then move by `delta` rows
+    pub fn mark_and_move(&mut self, delta: isize) {
+        self.toggle_mark();
+        self.move_selection(delta);
     }
 
     /// Move the selection by `delta` rows, clamped to the list
@@ -716,9 +711,9 @@ mod tests {
         // Without marks the cursor entry is the target
         assert_eq!(tab.operation_targets(), [dir.path().join("Alfa")]);
 
-        tab.handle_key(KeyEvent::new(KeyCode::Insert, KeyModifiers::NONE)).unwrap();
+        tab.mark_and_move(1);
         tab.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)).unwrap();
-        tab.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT)).unwrap();
+        tab.mark_and_move(1);
         assert_eq!(tab.operation_targets(), [dir.path().join("Alfa"), dir.path().join("b2.txt")]);
 
         tab.toggle_mark_all();

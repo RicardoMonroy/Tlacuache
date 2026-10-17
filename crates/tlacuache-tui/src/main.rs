@@ -11,7 +11,7 @@ use tlacuache_tui::{
     event_handler::{EventHandler, AppEvent, process_event},
     init_terminal, restore_terminal,
 };
-use tlacuache_tui_core::config::Config;
+use tlacuache_tui_core::{config::Config, keymap::KeyMap};
 
 /// Gestor de archivos para la terminal
 #[derive(Parser)]
@@ -26,8 +26,9 @@ struct Args {
     dir: Option<PathBuf>,
 }
 
-/// Load the configuration; on error start with the defaults and return a warning
-fn load_config(path: Option<&PathBuf>) -> (Config, Vec<String>) {
+/// Load the configuration and its keymap; on errors use the defaults and
+/// return warnings for the status bar
+fn load_config(path: Option<&PathBuf>) -> (Config, KeyMap, Vec<String>) {
     let result = match path {
         Some(path) => Config::load_from(path),
         None => Config::load(),
@@ -36,10 +37,9 @@ fn load_config(path: Option<&PathBuf>) -> (Config, Vec<String>) {
         Ok(config) => (config, Vec::new()),
         Err(e) => (Config::default(), vec![format!("{} — se usan los valores por defecto", e)]),
     };
-    if !config.keys.bindings.is_empty() {
-        warnings.push("La sección [keys] de la configuración aún no se aplica".to_string());
-    }
-    (config, warnings)
+    let (keymap, key_warnings) = KeyMap::from_config(&config.keys);
+    warnings.extend(key_warnings);
+    (config, keymap, warnings)
 }
 
 fn main() -> Result<()> {
@@ -50,7 +50,7 @@ fn main() -> Result<()> {
         Some(dir) => Some(dir.canonicalize().unwrap_or_else(|_| dir.clone())),
         None => None,
     };
-    let (config, warnings) = load_config(args.config.as_ref());
+    let (config, keymap, warnings) = load_config(args.config.as_ref());
 
     // Initialize logging
     tracing_subscriber::fmt::init();
@@ -62,7 +62,7 @@ fn main() -> Result<()> {
     let (event_tx, mut event_rx) = mpsc::unbounded_channel();
 
     // Create app
-    let mut app = App::new(config, start_dir, event_tx.clone())?;
+    let mut app = App::new(config, keymap, start_dir, event_tx.clone())?;
     if !warnings.is_empty() {
         app.set_status_for(warnings.join(" · "), std::time::Duration::from_secs(10));
     }

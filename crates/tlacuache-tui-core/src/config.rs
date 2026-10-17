@@ -5,8 +5,6 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use toml;
 
-use crate::keymap::{Action, KeyBinding};
-
 /// Configuration for general application behavior
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
@@ -80,11 +78,20 @@ pub struct FavoriteGroup {
     pub paths: Vec<String>,
 }
 
-/// Key bindings configuration
+/// Keys for one action: `"Ctrl+N"` or `["Ctrl+H", "Alt+."]`
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum KeySpec {
+    One(String),
+    Many(Vec<String>),
+}
+
+/// Key bindings configuration: action name (snake_case) → keys.
+/// Applied by `KeyMap::from_config`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct KeysConfig {
     #[serde(flatten)]
-    pub bindings: HashMap<String, String>,
+    pub bindings: HashMap<String, KeySpec>,
 }
 
 /// Complete application configuration
@@ -158,21 +165,6 @@ impl Config {
         } else {
             &self.theme.name
         }
-    }
-
-    /// Get key binding for an action
-    pub fn key_binding(&self, action: &Action) -> Option<KeyBinding> {
-        self.keys
-            .bindings
-            .get(&action.to_string())
-            .and_then(|s| KeyBinding::parse(s).ok())
-    }
-
-    /// Set a key binding for an action
-    pub fn set_key_binding(&mut self, action: Action, binding: KeyBinding) {
-        self.keys
-            .bindings
-            .insert(action.to_string(), binding.to_string());
     }
 }
 
@@ -308,15 +300,41 @@ pub const DEFAULT_CONFIG_TOML: &str = r#"
 # paths = ["~/work", "/mnt/shared"]
 
 [keys]
-# Override default key bindings (see UI_SPEC.md for all actions)
+# Replace the default keys of an action: one key or a list of keys.
+# An empty string ("") leaves the action without keys. Letters and digits
+# without Ctrl/Alt can't be used: typing them filters the listing.
+# Arrows, Enter, Esc, Home/End and PgUp/PgDn move inside the list and are fixed.
+# rename = "F2"
+# toggle_dual_pane = "F3"
 # toggle_terminal = "F4"
-# leave_terminal = "Ctrl+Shift+Tab"
-# new_tab = "Ctrl+T"
-# close_tab = "Ctrl+W"
+# copy_to_panel = "F5"
+# move_to_panel = "F6"
+# new_directory = "F7"
+# trash = "Supr"
+# delete = "Shift+Supr"
+# toggle_sidebar = "F9"
+# toggle_preview = "Espacio"
+# toggle_hidden = ["Ctrl+H", "Alt+."]
+# focus_path_bar = ["Ctrl+L", "Alt+P"]
+# switch_panel = "Tab"
+# focus_sidebar = "Alt+D"
 # focus_left_panel = "Alt+L"
 # focus_right_panel = "Alt+R"
-# focus_sidebar = "Alt+D"
-# ... etc.
+# go_up = ["Backspace", "Alt+↑"]
+# history_back = "Alt+←"
+# history_forward = "Alt+→"
+# new_tab = "Ctrl+T"
+# close_tab = "Ctrl+W"
+# next_tab = "Ctrl+AvPág"
+# prev_tab = "Ctrl+RePág"
+# mark_down = ["Ins", "Shift+↓"]
+# mark_up = "Shift+↑"
+# select_all = "Ctrl+A"
+# view_columns = "Ctrl+1"
+# view_list = "Ctrl+2"
+# view_icons = "Ctrl+3"
+# refresh = "Ctrl+R"
+# quit = "Ctrl+Q"
 "#;
 
 #[cfg(test)]
@@ -374,6 +392,25 @@ dual_pane = false
         let config: Config = toml::from_str(DEFAULT_CONFIG_TOML).unwrap();
         assert!(!config.general.show_hidden);
         assert!(config.general.dual_pane);
+    }
+
+    #[test]
+    fn test_template_keys_are_the_defaults() {
+        use crate::keymap::{Action, KeyMap};
+        // Uncomment the "# action = keys" lines of the [keys] section
+        let keys_section = &DEFAULT_CONFIG_TOML[DEFAULT_CONFIG_TOML.find("[keys]").unwrap()..];
+        let uncommented: String = keys_section
+            .lines()
+            .map(|l| l.strip_prefix("# ").filter(|r| r.contains(" = ")).unwrap_or(l))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let config: Config = toml::from_str(&uncommented).unwrap();
+        assert_eq!(config.keys.bindings.len(), Action::all().len());
+        let (keymap, warnings) = KeyMap::from_config(&config.keys);
+        assert!(warnings.is_empty(), "{:?}", warnings);
+        for action in Action::all() {
+            assert_eq!(keymap.keys(*action), action.default_keys().as_slice(), "{}", action);
+        }
     }
 
     #[test]

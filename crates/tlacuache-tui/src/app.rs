@@ -7,12 +7,14 @@ use tracing::debug;
 
 use tlacuache_tui_core::{
     config::{Config, ViewMode},
+    keymap::{Action, KeyMap},
     fs::ops_runner::{self, OpRequest},
     ops::ConflictInfo,
     sort::{SortBy, SortOrder},
 };
 
 use crate::event_handler::AppEvent;
+use crate::keys;
 use crate::layout::FocusArea;
 use crate::ui::dialogs::{ConfirmAction, Dialog, DialogOutcome, InputPurpose, TextInput};
 use crate::ui::ops_panel::{self, OpsEvent, OpsPanel};
@@ -27,6 +29,8 @@ const STATUS_DURATION: std::time::Duration = std::time::Duration::from_secs(3);
 pub struct App {
     /// Application configuration
     pub config: Config,
+    /// Keys for each action (defaults + `[keys]` of the config)
+    pub keymap: KeyMap,
     /// Left panel (always present)
     pub left_panel: Panel,
     /// Right panel (kept while hidden so its tabs survive F3)
@@ -70,10 +74,9 @@ pub struct App {
 }
 
 impl App {
-    /// Create a new application instance
-    /// Create the application, applying `config`. Both panels open in
-    /// `start_dir` (the home directory if `None`).
-    pub fn new(config: Config, start_dir: Option<PathBuf>, event_tx: mpsc::UnboundedSender<AppEvent>) -> Result<Self> {
+    /// Create the application, applying `config` and `keymap`. Both panels
+    /// open in `start_dir` (the home directory if `None`).
+    pub fn new(config: Config, keymap: KeyMap, start_dir: Option<PathBuf>, event_tx: mpsc::UnboundedSender<AppEvent>) -> Result<Self> {
         let start_dir = start_dir
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("/"));
@@ -103,6 +106,7 @@ impl App {
 
         Ok(Self {
             config,
+            keymap,
             left_panel,
             right_panel,
             active_panel_index: 0,
@@ -251,7 +255,8 @@ impl App {
         self.size = size;
     }
 
-    /// Handle a key event
+    /// Handle a key event: dialogs and the path bar take every key; in the
+    /// file list typed characters filter, the rest go through the keymap
     pub fn handle_key_event(&mut self, key: KeyEvent) -> Result<()> {
         debug!("Key event: {:?}", key);
         use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
@@ -265,16 +270,9 @@ impl App {
             return Ok(());
         }
 
-        if key.code == KeyCode::Char('q') && key.modifiers == KeyModifiers::CONTROL {
-            if self.ops.is_busy() {
-                self.dialog = Some(Dialog::confirm(
-                    "Salir",
-                    vec!["Hay una operación en curso.".into(), "¿Cancelarla y salir?".into()],
-                    ConfirmAction::CancelAndQuit,
-                ));
-            } else {
-                self.should_quit = true;
-            }
+        let action = keys::key_from_event(&key).and_then(|k| self.keymap.action_for(&k));
+        if action == Some(Action::Quit) {
+            self.request_quit();
             return Ok(());
         }
 
@@ -283,52 +281,27 @@ impl App {
             return self.handle_path_bar_key(key);
         }
 
-        match (key.code, key.modifiers) {
-            (KeyCode::F(3), KeyModifiers::NONE) => self.toggle_dual_pane(),
-            (KeyCode::F(4), KeyModifiers::NONE) => self.toggle_terminal(),
-            (KeyCode::F(9), KeyModifiers::NONE) => self.toggle_sidebar(),
-            (KeyCode::Tab, KeyModifiers::NONE) => {
-                if self.focus == FocusArea::Sidebar {
-                    self.focus = self.active_panel_focus();
-                } else {
-                    self.toggle_panel_focus();
+        let in_panel = matches!(self.focus, FocusArea::LeftPanel | FocusArea::RightPanel);
+        if in_panel {
+            // Quick filter: typing filters; while there is a filter, Space
+            // and Backspace edit it instead of running their actions
+            let tab = self.active_panel_mut().active_tab_mut();
+            let filtering = !tab.filter_query.is_empty();
+            if let Some(c) = keys::typed_char(&key) {
+                if filtering || action.is_none() {
+                    tab.push_filter_char(c);
+                    return Ok(());
                 }
             }
-            (KeyCode::Char('d'), KeyModifiers::ALT) => {
-                if self.sidebar_visible {
-                    self.focus = FocusArea::Sidebar;
-                }
+            if filtering && (key.code, key.modifiers) == (KeyCode::Backspace, KeyModifiers::NONE) {
+                tab.pop_filter_char();
+                return Ok(());
             }
-            (KeyCode::Char('l'), KeyModifiers::ALT) => self.focus_panel(0),
-            (KeyCode::Char('r'), KeyModifiers::ALT) => self.focus_panel(1),
-            (KeyCode::Char('h'), KeyModifiers::CONTROL) | (KeyCode::Char('.'), KeyModifiers::ALT) => {
-                self.toggle_hidden();
-            }
-            (KeyCode::Char('l'), KeyModifiers::CONTROL) | (KeyCode::Char('p'), KeyModifiers::ALT) => {
-                self.focus = FocusArea::PathBar;
-                self.active_panel_mut().active_tab_mut().start_path_edit();
-            }
-            (KeyCode::Char('1'), KeyModifiers::CONTROL) => self.set_view_mode(ViewMode::Columns)?,
-            (KeyCode::Char('2'), KeyModifiers::CONTROL) => self.set_view_mode(ViewMode::List)?,
-            (KeyCode::Char('3'), KeyModifiers::CONTROL) => self.set_view_mode(ViewMode::Icons)?,
-            (KeyCode::Char('t'), KeyModifiers::CONTROL) => {
-                let show_hidden = self.show_hidden;
-                self.active_panel_mut().new_tab(show_hidden);
-            }
-            (KeyCode::Char('w'), KeyModifiers::CONTROL) => self.active_panel_mut().close_current_tab(),
-            (KeyCode::PageDown, KeyModifiers::CONTROL) => self.active_panel_mut().next_tab(),
-            (KeyCode::PageUp, KeyModifiers::CONTROL) => self.active_panel_mut().prev_tab(),
-            (KeyCode::F(5), KeyModifiers::NONE) => self.request_transfer(false),
-            (KeyCode::F(6), KeyModifiers::NONE) => self.request_transfer(true),
-            (KeyCode::F(7), KeyModifiers::NONE) => self.request_mkdir(),
-            (KeyCode::F(2), KeyModifiers::NONE) => self.request_rename(),
-            (KeyCode::Delete, KeyModifiers::NONE) => self.request_trash(),
-            (KeyCode::Delete, KeyModifiers::SHIFT) => {
-                self.set_status("El borrado permanente aún no está disponible; Supr envía a la papelera".to_string());
-            }
-            (KeyCode::Char('a'), KeyModifiers::CONTROL) => self.active_panel_mut().active_tab_mut().toggle_mark_all(),
-            (KeyCode::Char('r'), KeyModifiers::CONTROL) => {
-                if let Err(e) = self.refresh_active_panel() {
+        }
+
+        match action {
+            Some(action) if in_panel || !action.is_panel_only() => {
+                if let Err(e) = self.run_action(action) {
                     self.set_status(e.to_string());
                 }
             }
@@ -341,40 +314,94 @@ impl App {
         Ok(())
     }
 
-    /// Keys for the focused panel: quick filter (type to filter) and navigation
-    fn handle_panel_key(&mut self, key: KeyEvent) {
-        use crossterm::event::{KeyCode, KeyModifiers};
-        let tab = self.active_panel_mut().active_tab_mut();
-        let filtering = !tab.filter_query.is_empty();
-
-        let result = match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => {
-                if !tab.clear_filter() && !tab.clear_marks() && self.ops.is_busy() {
-                    self.dialog = Some(Dialog::confirm(
-                        "Cancelar operación",
-                        vec!["¿Cancelar la operación en curso y las que están en cola?".into()],
-                        ConfirmAction::CancelOperation,
-                    ));
+    /// Run a keymap action
+    fn run_action(&mut self, action: Action) -> Result<()> {
+        let show_hidden = self.show_hidden;
+        match action {
+            Action::Quit => self.request_quit(),
+            Action::GoUp => self.go_up()?,
+            Action::HistoryBack => self.go_back()?,
+            Action::HistoryForward => self.go_forward()?,
+            Action::MarkDown => self.active_panel_mut().active_tab_mut().mark_and_move(1),
+            Action::MarkUp => self.active_panel_mut().active_tab_mut().mark_and_move(-1),
+            Action::SelectAll => self.active_panel_mut().active_tab_mut().toggle_mark_all(),
+            Action::CopyToPanel => self.request_transfer(false),
+            Action::MoveToPanel => self.request_transfer(true),
+            Action::Rename => self.request_rename(),
+            Action::NewDirectory => self.request_mkdir(),
+            Action::Trash => self.request_trash(),
+            Action::Delete => {
+                let trash = self.key_hint(Action::Trash).unwrap_or_default();
+                self.set_status(format!("El borrado permanente aún no está disponible; {} envía a la papelera", trash));
+            }
+            Action::NewTab => self.active_panel_mut().new_tab(show_hidden),
+            Action::CloseTab => self.active_panel_mut().close_current_tab(),
+            Action::NextTab => self.active_panel_mut().next_tab(),
+            Action::PrevTab => self.active_panel_mut().prev_tab(),
+            Action::ToggleDualPane => self.toggle_dual_pane(),
+            Action::ToggleTerminal => self.toggle_terminal(),
+            Action::ToggleSidebar => self.toggle_sidebar(),
+            Action::TogglePreview => self.toggle_preview(),
+            Action::ToggleHidden => self.toggle_hidden(),
+            Action::ViewColumns => self.set_view_mode(ViewMode::Columns)?,
+            Action::ViewList => self.set_view_mode(ViewMode::List)?,
+            Action::ViewIcons => self.set_view_mode(ViewMode::Icons)?,
+            Action::SwitchPanel => {
+                if self.focus == FocusArea::Sidebar {
+                    self.focus = self.active_panel_focus();
+                } else {
+                    self.toggle_panel_focus();
                 }
-                Ok(())
             }
-            (KeyCode::Backspace, KeyModifiers::NONE) if filtering => {
-                tab.pop_filter_char();
-                Ok(())
+            Action::FocusLeftPanel => self.focus_panel(0),
+            Action::FocusRightPanel => self.focus_panel(1),
+            Action::FocusSidebar => {
+                if self.sidebar_visible {
+                    self.focus = FocusArea::Sidebar;
+                }
             }
-            (KeyCode::Backspace, KeyModifiers::NONE) => tab.go_up(),
-            (KeyCode::Char(' '), KeyModifiers::NONE) if !filtering => {
-                self.toggle_preview();
-                Ok(())
+            Action::FocusPathBar => {
+                self.focus = FocusArea::PathBar;
+                self.active_panel_mut().active_tab_mut().start_path_edit();
             }
-            (KeyCode::Char(c), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                tab.push_filter_char(c);
-                Ok(())
-            }
-            _ => tab.handle_key(key),
-        };
+            Action::Refresh => self.refresh_active_panel()?,
+        }
+        Ok(())
+    }
 
-        if let Err(e) = result {
+    /// Quit, asking first if an operation is running
+    fn request_quit(&mut self) {
+        if self.ops.is_busy() {
+            self.dialog = Some(Dialog::confirm(
+                "Salir",
+                vec!["Hay una operación en curso.".into(), "¿Cancelarla y salir?".into()],
+                ConfirmAction::CancelAndQuit,
+            ));
+        } else {
+            self.should_quit = true;
+        }
+    }
+
+    /// First key bound to `action`, as shown to the user
+    pub fn key_hint(&self, action: Action) -> Option<String> {
+        self.keymap.first_key(action).map(|k| k.to_string())
+    }
+
+    /// Keys for the focused panel that aren't actions: Esc and list navigation
+    fn handle_panel_key(&mut self, key: KeyEvent) {
+        use crossterm::event::KeyCode;
+        let tab = self.active_panel_mut().active_tab_mut();
+        if key.code == KeyCode::Esc {
+            if !tab.clear_filter() && !tab.clear_marks() && self.ops.is_busy() {
+                self.dialog = Some(Dialog::confirm(
+                    "Cancelar operación",
+                    vec!["¿Cancelar la operación en curso y las que están en cola?".into()],
+                    ConfirmAction::CancelOperation,
+                ));
+            }
+            return;
+        }
+        if let Err(e) = tab.handle_key(key) {
             self.set_status(e.to_string());
         }
     }
@@ -783,5 +810,87 @@ impl Panel {
     /// Update panel state
     pub fn update(&mut self) -> Result<()> {
         self.active_tab_mut().update()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crossterm::event::{KeyCode, KeyModifiers};
+    use tlacuache_tui_core::config::{KeySpec, KeysConfig};
+
+    fn app_with(keys: &[(&str, &str)]) -> (App, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("a b.txt"), "").unwrap();
+        let keys = KeysConfig {
+            bindings: keys.iter().map(|(a, k)| (a.to_string(), KeySpec::One(k.to_string()))).collect(),
+        };
+        let (keymap, warnings) = KeyMap::from_config(&keys);
+        assert!(warnings.is_empty(), "{:?}", warnings);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let app = App::new(Config::default(), keymap, Some(dir.path().join("sub")), tx).unwrap();
+        (app, dir)
+    }
+
+    fn press(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
+        app.handle_key_event(KeyEvent::new(code, modifiers)).unwrap();
+    }
+
+    fn filter(app: &App) -> &str {
+        &app.active_panel().active_tab().filter_query
+    }
+
+    #[test]
+    fn typing_filters_and_space_backspace_follow_the_filter() {
+        let (mut app, dir) = app_with(&[]);
+        // No filter: Space toggles the preview, Backspace goes up
+        press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+        assert!(!app.preview_visible);
+        press(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+        assert_eq!(app.active_panel().active_tab().current_path, dir.path());
+
+        // With a filter, they edit it
+        press(&mut app, KeyCode::Char('a'), KeyModifiers::NONE);
+        press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+        press(&mut app, KeyCode::Char('B'), KeyModifiers::SHIFT);
+        assert_eq!(filter(&app), "a B");
+        assert!(!app.preview_visible);
+        press(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+        assert_eq!(filter(&app), "a ");
+        assert_eq!(app.active_panel().active_tab().current_path, dir.path());
+    }
+
+    #[test]
+    fn remapped_action_uses_the_new_key_only() {
+        let (mut app, _dir) = app_with(&[("new_tab", "Ctrl+N")]);
+        press(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
+        assert_eq!(app.active_panel().tabs.len(), 1);
+        press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+        assert_eq!(app.active_panel().tabs.len(), 2);
+        assert_eq!(app.key_hint(Action::NewTab).as_deref(), Some("Ctrl+N"));
+    }
+
+    #[test]
+    fn path_bar_and_sidebar_keep_their_keys() {
+        let (mut app, _dir) = app_with(&[]);
+        press(&mut app, KeyCode::Char('l'), KeyModifiers::CONTROL);
+        assert_eq!(app.focus, FocusArea::PathBar);
+        // F9 is typed into nothing while editing the path: still editing
+        press(&mut app, KeyCode::F(9), KeyModifiers::NONE);
+        assert!(app.sidebar_visible);
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert_eq!(app.focus, FocusArea::LeftPanel);
+
+        press(&mut app, KeyCode::Char('d'), KeyModifiers::ALT);
+        assert_eq!(app.focus, FocusArea::Sidebar);
+        // Letters don't filter the panel and panel-only actions don't run
+        press(&mut app, KeyCode::Char('j'), KeyModifiers::NONE);
+        press(&mut app, KeyCode::Char(' '), KeyModifiers::NONE);
+        assert_eq!(filter(&app), "");
+        assert!(app.preview_visible);
+        // Global actions still work
+        press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+        assert_eq!(app.focus, FocusArea::LeftPanel);
     }
 }

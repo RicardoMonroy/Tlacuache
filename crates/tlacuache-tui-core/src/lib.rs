@@ -23,7 +23,7 @@ pub use entry::{FileEntry, FileType};
 pub use filter::filter_entries;
 pub use filetype::{FileTypeCategory, get_file_category, get_mime_type};
 pub use history::History;
-pub use keymap::{Action, KeyBinding, KeyMap, Key};
+pub use keymap::{Action, Key, KeyMap, KeyName};
 pub use shell::{Shell, build_shell_command, escape_for_shell, escape_path_for_shell, parse_shell_command};
 pub use sort::{sort_entries, SortBy, SortOrder};
 

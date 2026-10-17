@@ -5,6 +5,7 @@ use ratatui::widgets::{Block, Borders, Paragraph, Tabs};
 use ratatui::Frame;
 
 use crate::app::{App, Panel};
+use tlacuache_tui_core::keymap::Action;
 
 /// Preview position relative to panel content
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,18 +177,21 @@ pub fn render_header(app: &App, frame: &mut Frame, area: Rect) {
     let key = Style::default().fg(Color::Cyan);
     let text = Style::default().fg(Color::Gray);
     let sep = Span::styled(" · ", Style::default().fg(Color::DarkGray));
-    let hints: [(&str, &str); 10] = [
-        ("F2", "renombrar"),
-        ("F5", "copiar"),
-        ("F6", "mover"),
-        ("F7", "carpeta"),
-        ("Supr", "papelera"),
-        ("Ins", "marcar"),
-        ("F3", if app.dual_pane { "1 panel" } else { "2 paneles" }),
-        ("Ctrl+L", "ruta"),
-        ("Ctrl+H", "ocultos"),
-        ("Ctrl+Q", "salir"),
+    let hints = [
+        (Action::Rename, "renombrar"),
+        (Action::CopyToPanel, "copiar"),
+        (Action::MoveToPanel, "mover"),
+        (Action::NewDirectory, "carpeta"),
+        (Action::Trash, "papelera"),
+        (Action::MarkDown, "marcar"),
+        (Action::ToggleDualPane, if app.dual_pane { "1 panel" } else { "2 paneles" }),
+        (Action::FocusPathBar, "ruta"),
+        (Action::ToggleHidden, "ocultos"),
+        (Action::Quit, "salir"),
     ];
+    // Actions left without keys in the config get no hint
+    let hints: Vec<(String, &str)> =
+        hints.iter().filter_map(|(action, label)| Some((app.key_hint(*action)?, *label))).collect();
     let mut spans = vec![
         Span::styled(" Tlacuache ", Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)),
         Span::raw(" "),
@@ -196,7 +200,7 @@ pub fn render_header(app: &App, frame: &mut Frame, area: Rect) {
         if i > 0 {
             spans.push(sep.clone());
         }
-        spans.push(Span::styled(*k, key));
+        spans.push(Span::styled(k.as_str(), key));
         spans.push(Span::styled(format!(" {}", label), text));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)).style(Style::default().bg(Color::Black)), area);
