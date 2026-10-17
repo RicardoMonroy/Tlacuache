@@ -1,0 +1,529 @@
+use anyhow::Result;
+use crossterm::event::{KeyEvent, MouseEvent};
+use ratatui::layout::Rect;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::mpsc;
+use tracing::{debug, info};
+
+use tlacuache_tui_core::{
+    config::{Config, GeneralConfig, PreviewConfig, TerminalConfig, ThemeConfig, ViewMode},
+    entry::FileEntry,
+    filter::filter_entries,
+    history::History,
+    sort::{sort_entries, SortBy, SortOrder},
+};
+
+use crate::event_handler::AppEvent;
+use crate::layout::FocusArea;
+use crate::ui::sidebar::Sidebar;
+use crate::ui::tab_page::TabPage;
+use crate::ui::views::miller_view::MillerView;
+
+/// Global application state
+pub struct App {
+    /// Application configuration
+    pub config: Config,
+    /// Left panel (always present)
+    pub left_panel: Panel,
+    /// Right panel (optional, shown in dual-pane mode)
+    pub right_panel: Option<Panel>,
+    /// Which panel currently has focus (0 = left, 1 = right)
+    pub active_panel_index: usize,
+    /// Sidebar state
+    pub sidebar: Sidebar,
+    /// Whether sidebar is visible
+    pub sidebar_visible: bool,
+    /// Whether terminal is visible in active panel
+    pub terminal_visible: bool,
+    /// Terminal height ratio (0.0 to 1.0)
+    pub terminal_height_ratio: f32,
+    /// Preview position for panels
+    pub preview_position: crate::layout::PreviewPosition,
+    /// Whether preview is visible
+    pub preview_visible: bool,
+    /// Current focus area
+    pub focus: FocusArea,
+    /// Event sender for async operations
+    pub event_tx: mpsc::UnboundedSender<AppEvent>,
+    /// Whether the application should quit
+    pub should_quit: bool,
+    /// Whether we're in dual-pane mode
+    pub dual_pane: bool,
+    /// Window size
+    pub size: Rect,
+    /// Show hidden files
+    pub show_hidden: bool,
+    /// Current filter query
+    pub filter_query: String,
+    /// Whether filter mode is active
+    pub filter_active: bool,
+    /// Status message to display
+    pub status_message: Option<String>,
+    /// Status message timestamp
+    pub status_timestamp: Option<std::time::Instant>,
+}
+
+impl App {
+    /// Create a new application instance
+    pub fn new(config: Config, event_tx: mpsc::UnboundedSender<AppEvent>) -> Result<Self> {
+        let home_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+
+        let left_panel = Panel::new(home_dir.clone(), config.general.default_view)?;
+        let right_panel = if config.general.dual_pane {
+            Some(Panel::new(home_dir, config.general.default_view)?)
+        } else {
+            None
+        };
+
+        let right_panel_present = right_panel.is_some();
+
+        Ok(Self {
+            config,
+            left_panel,
+            right_panel,
+            active_panel_index: 0,
+            sidebar: Sidebar::new(),
+            sidebar_visible: true,
+            terminal_visible: false,
+            terminal_height_ratio: 0.3,
+            preview_position: crate::layout::PreviewPosition::Bottom,
+            preview_visible: true,
+            focus: FocusArea::LeftPanel,
+            event_tx,
+            should_quit: false,
+            dual_pane: right_panel_present,
+            size: Rect::default(),
+            show_hidden: false,
+            filter_query: String::new(),
+            filter_active: false,
+            status_message: None,
+            status_timestamp: None,
+        })
+    }
+
+    /// Get the currently active panel
+    pub fn active_panel(&self) -> &Panel {
+        if self.active_panel_index == 0 {
+            &self.left_panel
+        } else {
+            self.right_panel
+                .as_ref()
+                .expect("Right panel should exist when active")
+        }
+    }
+
+    /// Get mutable reference to the active panel
+    pub fn active_panel_mut(&mut self) -> &mut Panel {
+        if self.active_panel_index == 0 {
+            &mut self.left_panel
+        } else {
+            self.right_panel
+                .as_mut()
+                .expect("Right panel should exist when active")
+        }
+    }
+
+    /// Get the inactive panel (for copy/move operations)
+    pub fn inactive_panel(&self) -> Option<&Panel> {
+        if self.active_panel_index == 0 {
+            self.right_panel.as_ref()
+        } else {
+            Some(&self.left_panel)
+        }
+    }
+
+    /// Get mutable reference to the inactive panel
+    pub fn inactive_panel_mut(&mut self) -> Option<&mut Panel> {
+        if self.active_panel_index == 0 {
+            self.right_panel.as_mut()
+        } else {
+            Some(&mut self.left_panel)
+        }
+    }
+
+    /// Focus area corresponding to the active panel
+    fn active_panel_focus(&self) -> FocusArea {
+        if self.active_panel_index == 1 {
+            FocusArea::RightPanel
+        } else {
+            FocusArea::LeftPanel
+        }
+    }
+
+    /// Switch focus between panels
+    pub fn toggle_panel_focus(&mut self) {
+        if self.dual_pane && self.right_panel.is_some() {
+            self.active_panel_index = 1 - self.active_panel_index;
+            self.focus = match self.active_panel_index {
+                0 => FocusArea::LeftPanel,
+                1 => FocusArea::RightPanel,
+                _ => FocusArea::LeftPanel,
+            };
+        }
+    }
+
+    /// Toggle dual-pane mode
+    pub fn toggle_dual_pane(&mut self) {
+        self.dual_pane = !self.dual_pane;
+        if !self.dual_pane {
+            self.right_panel = None;
+            self.active_panel_index = 0;
+            self.focus = FocusArea::LeftPanel;
+        } else if self.right_panel.is_none() {
+            let home_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+            if let Ok(panel) = Panel::new(home_dir, self.config.general.default_view) {
+                self.right_panel = Some(panel);
+            }
+        }
+    }
+
+    /// Toggle sidebar visibility
+    pub fn toggle_sidebar(&mut self) {
+        self.sidebar_visible = !self.sidebar_visible;
+        if self.sidebar_visible {
+            self.focus = FocusArea::Sidebar;
+        } else {
+            self.focus = match self.active_panel_index {
+                0 => FocusArea::LeftPanel,
+                1 => FocusArea::RightPanel,
+                _ => FocusArea::LeftPanel,
+            };
+        }
+    }
+
+    /// Toggle terminal visibility
+    pub fn toggle_terminal(&mut self) {
+        self.terminal_visible = !self.terminal_visible;
+    }
+
+    /// Toggle preview visibility
+    pub fn toggle_preview(&mut self) {
+        self.preview_visible = !self.preview_visible;
+    }
+
+    /// Set the window size
+    pub fn set_size(&mut self, size: Rect) {
+        self.size = size;
+    }
+
+    /// Handle a key event
+    pub fn handle_key_event(&mut self, key: KeyEvent) -> Result<()> {
+        debug!("Key event: {:?}", key);
+
+        // Handle filter mode keys first
+        if self.filter_active {
+            return self.handle_filter_key(key);
+        }
+
+        // Handle global keys
+        use crossterm::event::{KeyCode, KeyModifiers};
+        match (key.code, key.modifiers) {
+            (KeyCode::Char('q'), KeyModifiers::CONTROL) => {
+                self.should_quit = true;
+            }
+            (KeyCode::F(3), KeyModifiers::NONE) => {
+                self.toggle_dual_pane();
+            }
+            (KeyCode::F(4), KeyModifiers::NONE) => {
+                self.toggle_terminal();
+            }
+            (KeyCode::F(9), KeyModifiers::NONE) => {
+                self.toggle_sidebar();
+            }
+            (KeyCode::Tab, KeyModifiers::NONE) => {
+                self.toggle_panel_focus();
+            }
+            (KeyCode::Char('h'), KeyModifiers::CONTROL) => {
+                self.show_hidden = !self.show_hidden;
+                self.refresh_active_panel()?;
+            }
+            (KeyCode::Char('l'), KeyModifiers::CONTROL) => {
+                self.filter_active = true;
+                self.filter_query.clear();
+                self.focus = FocusArea::Filter;
+            }
+            (KeyCode::Char('1'), KeyModifiers::CONTROL) => {
+                self.set_view_mode(ViewMode::Columns)?;
+            }
+            (KeyCode::Char('2'), KeyModifiers::CONTROL) => {
+                self.set_view_mode(ViewMode::List)?;
+            }
+            (KeyCode::Char('3'), KeyModifiers::CONTROL) => {
+                self.set_view_mode(ViewMode::Icons)?;
+            }
+            (KeyCode::Char('t'), KeyModifiers::CONTROL) => {
+                let default_view = self.config.general.default_view;
+                self.active_panel_mut()
+                    .new_tab(default_view)?;
+            }
+            (KeyCode::Char('w'), KeyModifiers::CONTROL) => {
+                self.active_panel_mut().close_current_tab();
+            }
+            (KeyCode::BackTab, KeyModifiers::NONE) => {
+                // Shift+Tab - handled by panel for tab navigation
+                self.active_panel_mut().handle_key(key)?;
+            }
+            (KeyCode::Esc, KeyModifiers::NONE) => {
+                // Clear filter or exit filter mode
+                if self.filter_active {
+                    self.filter_active = false;
+                    self.filter_query.clear();
+                    self.refresh_active_panel()?;
+                }
+            }
+            _ => {
+                // Delegate to focused component
+                match self.focus {
+                    FocusArea::LeftPanel | FocusArea::RightPanel => {
+                        self.active_panel_mut().handle_key(key)?;
+                    }
+                    FocusArea::Sidebar => {
+                        self.sidebar.handle_key(key)?;
+                    }
+                    FocusArea::Filter => {
+                        self.handle_filter_key(key)?;
+                    }
+                    FocusArea::PathBar => {
+                        self.active_panel_mut().handle_path_bar_key(key)?;
+                    }
+                    FocusArea::Terminal => {
+                        // Terminal keys are handled by the PTY
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Handle keys when filter is active
+    fn handle_filter_key(&mut self, key: KeyEvent) -> Result<()> {
+        use crossterm::event::{KeyCode, KeyModifiers};
+        match (key.code, key.modifiers) {
+            (KeyCode::Esc, KeyModifiers::NONE) => {
+                self.filter_active = false;
+                self.filter_query.clear();
+                self.focus = self.active_panel_focus();
+                self.refresh_active_panel()?;
+            }
+            (KeyCode::Backspace, KeyModifiers::NONE) => {
+                self.filter_query.pop();
+                self.refresh_active_panel()?;
+            }
+            (KeyCode::Char(c), KeyModifiers::NONE) => {
+                self.filter_query.push(c);
+                self.refresh_active_panel()?;
+            }
+            (KeyCode::Char(c), KeyModifiers::SHIFT) => {
+                self.filter_query.push(c);
+                self.refresh_active_panel()?;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    /// Handle mouse event
+    pub fn handle_mouse_event(&mut self, mouse: MouseEvent) -> Result<()> {
+        debug!("Mouse event: {:?}", mouse);
+        // TODO: Implement mouse handling
+        Ok(())
+    }
+
+    /// Set view mode for active panel
+    pub fn set_view_mode(&mut self, mode: ViewMode) -> Result<()> {
+        self.active_panel_mut().set_view_mode(mode)?;
+        Ok(())
+    }
+
+    /// Refresh the active panel's content
+    pub fn refresh_active_panel(&mut self) -> Result<()> {
+        let show_hidden = self.show_hidden;
+        let filter_query = self.filter_query.clone();
+        let panel = self.active_panel_mut();
+        panel.refresh(show_hidden, &filter_query)?;
+        Ok(())
+    }
+
+    /// Navigate to a path in the active panel
+    pub fn navigate_to(&mut self, path: PathBuf) -> Result<()> {
+        self.active_panel_mut().navigate_to(path)?;
+        Ok(())
+    }
+
+    /// Go up one directory level
+    pub fn go_up(&mut self) -> Result<()> {
+        self.active_panel_mut().go_up()?;
+        Ok(())
+    }
+
+    /// Go back in history
+    pub fn go_back(&mut self) -> Result<()> {
+        self.active_panel_mut().go_back()?;
+        Ok(())
+    }
+
+    /// Go forward in history
+    pub fn go_forward(&mut self) -> Result<()> {
+        self.active_panel_mut().go_forward()?;
+        Ok(())
+    }
+
+    /// Set status message
+    pub fn set_status(&mut self, message: String) {
+        self.status_message = Some(message);
+        self.status_timestamp = Some(std::time::Instant::now());
+    }
+
+    /// Clear status message if expired (older than 3 seconds)
+    pub fn update_status(&mut self) {
+        if let Some(ts) = self.status_timestamp {
+            if ts.elapsed() > std::time::Duration::from_secs(3) {
+                self.status_message = None;
+                self.status_timestamp = None;
+            }
+        }
+    }
+
+    /// Handle application update (called each frame)
+    pub fn update(&mut self) -> Result<()> {
+        self.update_status();
+        // Update active panel
+        self.active_panel_mut().update()?;
+        Ok(())
+    }
+
+    /// Render the application
+    pub fn render(&mut self, frame: &mut ratatui::Frame) {
+        use crate::layout::render_layout;
+        render_layout(self, frame);
+    }
+}
+
+/// Panel state containing tabs and current view
+pub struct Panel {
+    /// Tabs in this panel
+    pub tabs: Vec<TabPage>,
+    /// Index of currently active tab
+    pub active_tab_index: usize,
+    /// View mode for this panel
+    pub view_mode: ViewMode,
+    /// Sort criteria
+    pub sort_by: SortBy,
+    /// Sort order
+    pub sort_order: SortOrder,
+    /// Whether terminal is visible in this panel
+    pub terminal_visible: bool,
+    /// Terminal height ratio
+    pub terminal_height_ratio: f32,
+}
+
+impl Panel {
+    /// Create a new panel with an initial tab at the given path
+    pub fn new(initial_path: PathBuf, view_mode: ViewMode) -> Result<Self> {
+        let tab = TabPage::new(initial_path);
+        Ok(Self {
+            tabs: vec![tab],
+            active_tab_index: 0,
+            view_mode,
+            sort_by: SortBy::Name,
+            sort_order: SortOrder::Ascending,
+            terminal_visible: false,
+            terminal_height_ratio: 0.3,
+        })
+    }
+
+    /// Get the active tab
+    pub fn active_tab(&self) -> &TabPage {
+        &self.tabs[self.active_tab_index]
+    }
+
+    /// Get mutable reference to the active tab
+    pub fn active_tab_mut(&mut self) -> &mut TabPage {
+        &mut self.tabs[self.active_tab_index]
+    }
+
+    /// Create a new tab
+    pub fn new_tab(&mut self, _view_mode: ViewMode) -> Result<()> {
+        let current_path = self.active_tab().current_path.clone();
+        let tab = TabPage::new(current_path);
+        self.tabs.push(tab);
+        self.active_tab_index = self.tabs.len() - 1;
+        Ok(())
+    }
+
+    /// Close the current tab
+    pub fn close_current_tab(&mut self) {
+        if self.tabs.len() > 1 {
+            self.tabs.remove(self.active_tab_index);
+            if self.active_tab_index >= self.tabs.len() {
+                self.active_tab_index = self.tabs.len() - 1;
+            }
+        }
+    }
+
+    /// Switch to next tab
+    pub fn next_tab(&mut self) {
+        if !self.tabs.is_empty() {
+            self.active_tab_index = (self.active_tab_index + 1) % self.tabs.len();
+        }
+    }
+
+    /// Switch to previous tab
+    pub fn prev_tab(&mut self) {
+        if !self.tabs.is_empty() {
+            self.active_tab_index = if self.active_tab_index == 0 {
+                self.tabs.len() - 1
+            } else {
+                self.active_tab_index - 1
+            };
+        }
+    }
+
+    /// Set view mode
+    pub fn set_view_mode(&mut self, mode: ViewMode) -> Result<()> {
+        self.view_mode = mode;
+        self.active_tab_mut().set_view_mode(mode)?;
+        Ok(())
+    }
+
+    /// Handle key event for this panel
+    pub fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> Result<()> {
+        self.active_tab_mut().handle_key(key)
+    }
+
+    /// Handle path bar key event
+    pub fn handle_path_bar_key(&mut self, key: crossterm::event::KeyEvent) -> Result<()> {
+        self.active_tab_mut().handle_path_bar_key(key)
+    }
+
+    /// Navigate to a path
+    pub fn navigate_to(&mut self, path: PathBuf) -> Result<()> {
+        self.active_tab_mut().navigate_to(path)
+    }
+
+    /// Go up one directory
+    pub fn go_up(&mut self) -> Result<()> {
+        self.active_tab_mut().go_up()
+    }
+
+    /// Go back in history
+    pub fn go_back(&mut self) -> Result<()> {
+        self.active_tab_mut().go_back()
+    }
+
+    /// Go forward in history
+    pub fn go_forward(&mut self) -> Result<()> {
+        self.active_tab_mut().go_forward()
+    }
+
+    /// Refresh panel content
+    pub fn refresh(&mut self, show_hidden: bool, filter: &str) -> Result<()> {
+        self.active_tab_mut().refresh(show_hidden, filter)
+    }
+
+    /// Update panel state
+    pub fn update(&mut self) -> Result<()> {
+        self.active_tab_mut().update()
+    }
+}
