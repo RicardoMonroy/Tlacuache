@@ -43,6 +43,8 @@ pub enum Action {
     ToggleDualPane,
     ToggleTerminal,
     ToggleSidebar,
+    SidebarNarrower,
+    SidebarWider,
     TogglePreview,
     ToggleHidden,
     ViewColumns,
@@ -58,6 +60,7 @@ pub enum Action {
 
     // Misc
     Refresh,
+    Help,
     Quit,
 }
 
@@ -70,10 +73,11 @@ impl Action {
             MarkDown, MarkUp, SelectAll,
             CopyToPanel, MoveToPanel, Rename, NewDirectory, Trash, Delete,
             NewTab, CloseTab, NextTab, PrevTab,
-            ToggleDualPane, ToggleTerminal, ToggleSidebar, TogglePreview, ToggleHidden,
+            ToggleDualPane, ToggleTerminal, ToggleSidebar, SidebarNarrower, SidebarWider,
+            TogglePreview, ToggleHidden,
             ViewColumns, ViewList, ViewIcons,
             SwitchPanel, FocusLeftPanel, FocusRightPanel, FocusSidebar, FocusPathBar,
-            Refresh, Quit,
+            Refresh, Help, Quit,
         ]
     }
 
@@ -100,6 +104,8 @@ impl Action {
             ToggleDualPane => "toggle_dual_pane",
             ToggleTerminal => "toggle_terminal",
             ToggleSidebar => "toggle_sidebar",
+            SidebarNarrower => "sidebar_narrower",
+            SidebarWider => "sidebar_wider",
             TogglePreview => "toggle_preview",
             ToggleHidden => "toggle_hidden",
             ViewColumns => "view_columns",
@@ -111,6 +117,7 @@ impl Action {
             FocusSidebar => "focus_sidebar",
             FocusPathBar => "focus_path_bar",
             Refresh => "refresh",
+            Help => "help",
             Quit => "quit",
         }
     }
@@ -141,6 +148,8 @@ impl Action {
             ToggleDualPane => vec![k(KeyName::F(3))],
             ToggleTerminal => vec![k(KeyName::F(4))],
             ToggleSidebar => vec![k(KeyName::F(9))],
+            SidebarNarrower => vec![Key::new(KeyName::Left, false, true, true)],
+            SidebarWider => vec![Key::new(KeyName::Right, false, true, true)],
             TogglePreview => vec![k(KeyName::Space)],
             ToggleHidden => vec![ctrl('h'), alt(KeyName::Char('.'))],
             ViewColumns => vec![ctrl('1')],
@@ -152,7 +161,64 @@ impl Action {
             FocusSidebar => vec![alt(KeyName::Char('d'))],
             FocusPathBar => vec![ctrl('l'), alt(KeyName::Char('p'))],
             Refresh => vec![ctrl('r')],
+            Help => vec![k(KeyName::F(1))],
             Quit => vec![ctrl('q')],
+        }
+    }
+
+    /// Short description in Spanish, for the help screen
+    pub fn description(&self) -> &'static str {
+        use Action::*;
+        match self {
+            GoUp => "Subir a la carpeta superior",
+            HistoryBack => "Atrás en el historial",
+            HistoryForward => "Adelante en el historial",
+            MarkDown => "Marcar y bajar",
+            MarkUp => "Marcar y subir",
+            SelectAll => "Marcar todo / desmarcar",
+            CopyToPanel => "Copiar al otro panel",
+            MoveToPanel => "Mover al otro panel",
+            Rename => "Renombrar",
+            NewDirectory => "Nueva carpeta",
+            Trash => "Enviar a la papelera",
+            Delete => "Borrar permanentemente",
+            NewTab => "Nueva pestaña",
+            CloseTab => "Cerrar pestaña",
+            NextTab => "Pestaña siguiente",
+            PrevTab => "Pestaña anterior",
+            ToggleDualPane => "Uno / dos paneles",
+            ToggleTerminal => "Mostrar / ocultar terminal",
+            ToggleSidebar => "Mostrar / ocultar barra lateral",
+            SidebarNarrower => "Barra lateral más angosta",
+            SidebarWider => "Barra lateral más ancha",
+            TogglePreview => "Mostrar / ocultar vista previa",
+            ToggleHidden => "Mostrar / ocultar archivos ocultos",
+            ViewColumns => "Vista de columnas",
+            ViewList => "Vista de detalles",
+            ViewIcons => "Vista de íconos",
+            SwitchPanel => "Cambiar de panel",
+            FocusLeftPanel => "Ir al panel izquierdo",
+            FocusRightPanel => "Ir al panel derecho",
+            FocusSidebar => "Ir a la barra lateral (Lugares)",
+            FocusPathBar => "Editar la ruta",
+            Refresh => "Recargar la carpeta",
+            Help => "Esta ayuda",
+            Quit => "Salir",
+        }
+    }
+
+    /// Group heading for the help screen
+    pub fn group(&self) -> &'static str {
+        use Action::*;
+        match self {
+            GoUp | HistoryBack | HistoryForward | FocusPathBar => "Navegación",
+            MarkDown | MarkUp | SelectAll => "Selección",
+            CopyToPanel | MoveToPanel | Rename | NewDirectory | Trash | Delete => "Archivos",
+            NewTab | CloseTab | NextTab | PrevTab => "Pestañas",
+            SwitchPanel | FocusLeftPanel | FocusRightPanel | FocusSidebar => "Foco",
+            ToggleDualPane | ToggleTerminal | ToggleSidebar | SidebarNarrower | SidebarWider | TogglePreview
+            | ToggleHidden | ViewColumns | ViewList | ViewIcons => "Paneles y vistas",
+            Refresh | Help | Quit => "General",
         }
     }
 
@@ -536,6 +602,8 @@ mod tests {
         assert_eq!(action("Ctrl+RePág"), Some(Action::PrevTab));
         assert_eq!(action("Shift+↓"), Some(Action::MarkDown));
         assert_eq!(action("Ctrl+Q"), Some(Action::Quit));
+        assert_eq!(action("F1"), Some(Action::Help));
+        assert_eq!(action("Alt+Shift+→"), Some(Action::SidebarWider));
     }
 
     #[test]

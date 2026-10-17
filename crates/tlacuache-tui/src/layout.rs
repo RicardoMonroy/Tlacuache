@@ -57,9 +57,9 @@ pub fn calculate_layout(app: &App, area: Rect) -> LayoutResult {
     result.main_area = vertical[1];
     result.footer = (footer_height > 0).then_some(vertical[2]);
 
-    // Sidebar width: default 30% of the screen, min 20 columns, max 50%
+    // Sidebar width: what the user chose, at most half the screen
     let sidebar_width = if app.sidebar_visible {
-        (area.width as f32 * 0.3).clamp(20.0, (area.width as f32 * 0.5).max(20.0)) as u16
+        app.sidebar_width.min(area.width / 2).max(crate::app::SIDEBAR_MIN_WIDTH)
     } else {
         0
     };
@@ -167,6 +167,10 @@ pub fn render_layout(app: &mut App, frame: &mut Frame) {
         render_status_message(frame, area, msg);
     }
 
+    if let Some(help) = app.help.as_mut() {
+        help.render(frame, area);
+    }
+
     if let Some(dialog) = &app.dialog {
         dialog.render(frame, area);
     }
@@ -178,6 +182,7 @@ pub fn render_header(app: &App, frame: &mut Frame, area: Rect) {
     let text = Style::default().fg(Color::Gray);
     let sep = Span::styled(" · ", Style::default().fg(Color::DarkGray));
     let hints = [
+        (Action::Help, "ayuda"),
         (Action::Rename, "renombrar"),
         (Action::CopyToPanel, "copiar"),
         (Action::MoveToPanel, "mover"),

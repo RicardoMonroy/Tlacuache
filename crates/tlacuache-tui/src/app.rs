@@ -16,11 +16,17 @@ use tlacuache_tui_core::{
 use crate::event_handler::AppEvent;
 use crate::keys;
 use crate::layout::FocusArea;
+use crate::ui::help::HelpView;
 use crate::ui::dialogs::{ConfirmAction, Dialog, DialogOutcome, InputPurpose, TextInput};
 use crate::ui::ops_panel::{self, OpsEvent, OpsPanel};
 use crate::ui::sidebar::Sidebar;
 use crate::ui::tab_page::count_label;
 use crate::ui::tab_page::{PathBarResult, TabPage};
+
+/// Narrowest sidebar, in columns
+pub const SIDEBAR_MIN_WIDTH: u16 = 12;
+/// Columns added or removed per resize key press
+const SIDEBAR_STEP: u16 = 2;
 
 /// Default time a status message stays visible
 const STATUS_DURATION: std::time::Duration = std::time::Duration::from_secs(3);
@@ -41,6 +47,8 @@ pub struct App {
     pub sidebar: Sidebar,
     /// Whether sidebar is visible
     pub sidebar_visible: bool,
+    /// Sidebar width in columns (the layout limits it to half the screen)
+    pub sidebar_width: u16,
     /// Preview position for panels
     pub preview_position: crate::layout::PreviewPosition,
     /// Whether preview is visible
@@ -65,6 +73,8 @@ pub struct App {
     status_duration: std::time::Duration,
     /// Modal dialog on top of everything, if any
     pub dialog: Option<Dialog>,
+    /// Help screen, if open
+    pub help: Option<HelpView>,
     /// File operation queue
     pub ops: OpsPanel,
     /// Conflict waiting for the dialog to be free
@@ -95,6 +105,7 @@ impl App {
             }
         }
         let right_panel_present = right_panel.is_some();
+        let sidebar_width = config.general.sidebar_width.max(SIDEBAR_MIN_WIDTH);
 
         let mut sidebar = Sidebar::new();
         sidebar.set_favorites(&config.favorites);
@@ -112,6 +123,7 @@ impl App {
             active_panel_index: 0,
             sidebar,
             sidebar_visible: true,
+            sidebar_width,
             preview_position,
             preview_visible: true,
             focus: FocusArea::LeftPanel,
@@ -124,6 +136,7 @@ impl App {
             status_timestamp: None,
             status_duration: STATUS_DURATION,
             dialog: None,
+            help: None,
             ops: OpsPanel::new(),
             pending_conflict: None,
             quit_after_ops: false,
@@ -228,6 +241,16 @@ impl App {
         }
     }
 
+    /// Change the sidebar width by `delta` columns, showing it if hidden
+    pub fn resize_sidebar(&mut self, delta: i32) {
+        // Size is unknown until the first resize event
+        let max = if self.size.width == 0 { u16::MAX } else { (self.size.width / 2).max(SIDEBAR_MIN_WIDTH) };
+        // Start from the width actually drawn, which the layout may have limited
+        let current = self.sidebar_width.min(max);
+        self.sidebar_width = (current as i32 + delta).clamp(SIDEBAR_MIN_WIDTH as i32, max as i32) as u16;
+        self.sidebar_visible = true;
+    }
+
     /// Toggle terminal visibility in the active panel
     pub fn toggle_terminal(&mut self) {
         let panel = self.active_panel_mut();
@@ -267,6 +290,13 @@ impl App {
 
         if self.dialog.is_some() {
             self.handle_dialog_key(key);
+            return Ok(());
+        }
+
+        if let Some(help) = self.help.as_mut() {
+            if !help.handle_key(key) {
+                self.help = None;
+            }
             return Ok(());
         }
 
@@ -341,6 +371,9 @@ impl App {
             Action::ToggleDualPane => self.toggle_dual_pane(),
             Action::ToggleTerminal => self.toggle_terminal(),
             Action::ToggleSidebar => self.toggle_sidebar(),
+            Action::SidebarNarrower => self.resize_sidebar(-(SIDEBAR_STEP as i32)),
+            Action::SidebarWider => self.resize_sidebar(SIDEBAR_STEP as i32),
+            Action::Help => self.help = Some(HelpView::new(&self.keymap)),
             Action::TogglePreview => self.toggle_preview(),
             Action::ToggleHidden => self.toggle_hidden(),
             Action::ViewColumns => self.set_view_mode(ViewMode::Columns)?,
@@ -869,6 +902,34 @@ mod tests {
         press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
         assert_eq!(app.active_panel().tabs.len(), 2);
         assert_eq!(app.key_hint(Action::NewTab).as_deref(), Some("Ctrl+N"));
+    }
+
+    #[test]
+    fn help_opens_and_swallows_keys_until_closed() {
+        let (mut app, _dir) = app_with(&[]);
+        press(&mut app, KeyCode::F(1), KeyModifiers::NONE);
+        assert!(app.help.is_some());
+        press(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
+        assert_eq!(app.active_panel().tabs.len(), 1);
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        assert!(app.help.is_none());
+    }
+
+    #[test]
+    fn sidebar_resizes_within_limits() {
+        let (mut app, _dir) = app_with(&[]);
+        app.set_size(Rect::new(0, 0, 100, 30));
+        assert_eq!(app.sidebar_width, 22);
+        press(&mut app, KeyCode::Right, KeyModifiers::ALT | KeyModifiers::SHIFT);
+        assert_eq!(app.sidebar_width, 24);
+        for _ in 0..40 {
+            press(&mut app, KeyCode::Right, KeyModifiers::ALT | KeyModifiers::SHIFT);
+        }
+        assert_eq!(app.sidebar_width, 50);
+        for _ in 0..40 {
+            press(&mut app, KeyCode::Left, KeyModifiers::ALT | KeyModifiers::SHIFT);
+        }
+        assert_eq!(app.sidebar_width, SIDEBAR_MIN_WIDTH);
     }
 
     #[test]

@@ -14,6 +14,8 @@ pub struct GeneralConfig {
     pub confirm_trash: bool,
     pub default_view: ViewMode,
     pub show_thumbnails: bool,
+    /// Initial sidebar width in columns (Alt+Shift+←/→ changes it)
+    pub sidebar_width: u16,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -176,6 +178,7 @@ impl Default for GeneralConfig {
             confirm_trash: false,
             default_view: ViewMode::Columns,
             show_thumbnails: true,
+            sidebar_width: 22,
         }
     }
 }
@@ -245,6 +248,9 @@ pub const DEFAULT_CONFIG_TOML: &str = r#"
 # Show thumbnails in icon view (requires terminal support)
 # show_thumbnails = true
 
+# Initial sidebar width in columns (Alt+Shift+←/→ changes it while running)
+# sidebar_width = 22
+
 [preview]
 # Preview panel position: "bottom" or "right"
 # position = "bottom"
@@ -313,6 +319,8 @@ pub const DEFAULT_CONFIG_TOML: &str = r#"
 # trash = "Supr"
 # delete = "Shift+Supr"
 # toggle_sidebar = "F9"
+# sidebar_narrower = "Alt+Shift+←"
+# sidebar_wider = "Alt+Shift+→"
 # toggle_preview = "Espacio"
 # toggle_hidden = ["Ctrl+H", "Alt+."]
 # focus_path_bar = ["Ctrl+L", "Alt+P"]
@@ -334,6 +342,7 @@ pub const DEFAULT_CONFIG_TOML: &str = r#"
 # view_list = "Ctrl+2"
 # view_icons = "Ctrl+3"
 # refresh = "Ctrl+R"
+# help = "F1"
 # quit = "Ctrl+Q"
 "#;
 

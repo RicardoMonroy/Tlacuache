@@ -109,6 +109,8 @@
 | Preferencias | Ctrl+, |
 | Menú principal (tema, preferencias) | F10 |
 | Sidebar | F9 |
+| Sidebar más angosta / más ancha | Alt+Shift+← / Alt+Shift+→ |
+| Ayuda (todos los atajos) | F1 |
 | Filtro rápido | escribir directamente; Esc limpia |
 | Mostrar ocultos | Ctrl+H |
 | Ruta editable | Ctrl+L |
