@@ -1,5 +1,7 @@
 //! UI components for Tlacuache TUI
 
+pub mod dialogs;
+pub mod ops_panel;
 pub mod preview;
 pub mod sidebar;
 pub mod tab_page;

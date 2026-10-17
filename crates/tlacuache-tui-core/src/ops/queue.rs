@@ -67,7 +67,7 @@ impl OperationQueue {
         let (progress_tx, progress_rx) = bounded(100);
         let queue = Self {
             pending: Arc::new(Mutex::new(VecDeque::new())),
-            running: Arc::new(Mutex::new(VecDeque::new())),
+            running: Arc::new(Mutex::new(Vec::new())),
             completed: Arc::new(Mutex::new(VecDeque::new())),
             max_concurrent,
             paused: Arc::new(Mutex::new(false)),
@@ -129,7 +129,7 @@ impl OperationQueue {
     pub async fn update_progress(&self, operation_id: uuid::Uuid, progress: crate::ops::OperationProgress, state: OperationState) {
         let update = OperationProgressUpdate {
             operation_id,
-            progress,
+            progress: progress.clone(),
             state,
         };
         let _ = self.progress_tx.send(update).await;

@@ -46,13 +46,15 @@ impl Default for FocusArea {
 pub fn calculate_layout(app: &App, area: Rect) -> LayoutResult {
     let mut result = LayoutResult::default();
 
-    // Header bar on top, everything else below
+    // Header bar on top, operation progress at the bottom while busy
+    let footer_height = if app.ops.is_busy() { 1 } else { 0 };
     let vertical = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(0)])
+        .constraints([Constraint::Length(1), Constraint::Min(0), Constraint::Length(footer_height)])
         .split(area);
     result.header = vertical[0];
     result.main_area = vertical[1];
+    result.footer = (footer_height > 0).then_some(vertical[2]);
 
     // Sidebar width: default 30% of the screen, min 20 columns, max 50%
     let sidebar_width = if app.sidebar_visible {
@@ -102,6 +104,8 @@ pub struct LayoutResult {
     pub sidebar: Option<Rect>,
     /// Everything below the header (sidebar + panels)
     pub main_area: Rect,
+    /// Operation progress line (while an operation runs)
+    pub footer: Option<Rect>,
 }
 
 /// How a panel should be drawn
@@ -149,8 +153,16 @@ pub fn render_layout(app: &mut App, frame: &mut Frame) {
         render_panel(frame, right_panel, right_area, right_options);
     }
 
+    if let Some(footer) = layout.footer {
+        app.ops.render(frame, footer);
+    }
+
     if let Some(msg) = &app.status_message {
         render_status_message(frame, area, msg);
+    }
+
+    if let Some(dialog) = &app.dialog {
+        dialog.render(frame, area);
     }
 }
 
@@ -159,24 +171,29 @@ pub fn render_header(app: &App, frame: &mut Frame, area: Rect) {
     let key = Style::default().fg(Color::Cyan);
     let text = Style::default().fg(Color::Gray);
     let sep = Span::styled(" · ", Style::default().fg(Color::DarkGray));
-    let spans = vec![
+    let hints: [(&str, &str); 10] = [
+        ("F2", "renombrar"),
+        ("F5", "copiar"),
+        ("F6", "mover"),
+        ("F7", "carpeta"),
+        ("Supr", "papelera"),
+        ("Ins", "marcar"),
+        ("F3", if app.dual_pane { "1 panel" } else { "2 paneles" }),
+        ("Ctrl+L", "ruta"),
+        ("Ctrl+H", "ocultos"),
+        ("Ctrl+Q", "salir"),
+    ];
+    let mut spans = vec![
         Span::styled(" Tlacuache ", Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)),
         Span::raw(" "),
-        Span::styled(if app.dual_pane { "2 paneles " } else { "1 panel " }, text),
-        Span::styled("F3", key),
-        sep.clone(),
-        Span::styled("barra lateral ", text),
-        Span::styled("F9", key),
-        sep.clone(),
-        Span::styled("ruta ", text),
-        Span::styled("Ctrl+L", key),
-        sep.clone(),
-        Span::styled("ocultos ", text),
-        Span::styled("Ctrl+H", key),
-        sep,
-        Span::styled("salir ", text),
-        Span::styled("Ctrl+Q", key),
     ];
+    for (i, (k, label)) in hints.iter().enumerate() {
+        if i > 0 {
+            spans.push(sep.clone());
+        }
+        spans.push(Span::styled(*k, key));
+        spans.push(Span::styled(format!(" {}", label), text));
+    }
     frame.render_widget(Paragraph::new(Line::from(spans)).style(Style::default().bg(Color::Black)), area);
 }
 

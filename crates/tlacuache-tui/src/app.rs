@@ -7,12 +7,17 @@ use tracing::debug;
 
 use tlacuache_tui_core::{
     config::{Config, ViewMode},
+    fs::ops_runner::{self, OpRequest},
+    ops::ConflictInfo,
     sort::{SortBy, SortOrder},
 };
 
 use crate::event_handler::AppEvent;
 use crate::layout::FocusArea;
+use crate::ui::dialogs::{ConfirmAction, Dialog, DialogOutcome, InputPurpose, TextInput};
+use crate::ui::ops_panel::{self, OpsEvent, OpsPanel};
 use crate::ui::sidebar::Sidebar;
+use crate::ui::tab_page::count_label;
 use crate::ui::tab_page::{PathBarResult, TabPage};
 
 /// Global application state
@@ -49,6 +54,14 @@ pub struct App {
     pub status_message: Option<String>,
     /// Status message timestamp
     pub status_timestamp: Option<std::time::Instant>,
+    /// Modal dialog on top of everything, if any
+    pub dialog: Option<Dialog>,
+    /// File operation queue
+    pub ops: OpsPanel,
+    /// Conflict waiting for the dialog to be free
+    pending_conflict: Option<ConflictInfo>,
+    /// Quit once the running operation has stopped
+    quit_after_ops: bool,
 }
 
 impl App {
@@ -81,6 +94,10 @@ impl App {
             show_hidden: false,
             status_message: None,
             status_timestamp: None,
+            dialog: None,
+            ops: OpsPanel::new(),
+            pending_conflict: None,
+            quit_after_ops: false,
         })
     }
 
@@ -218,8 +235,21 @@ impl App {
             return Ok(());
         }
 
+        if self.dialog.is_some() {
+            self.handle_dialog_key(key);
+            return Ok(());
+        }
+
         if key.code == KeyCode::Char('q') && key.modifiers == KeyModifiers::CONTROL {
-            self.should_quit = true;
+            if self.ops.is_busy() {
+                self.dialog = Some(Dialog::confirm(
+                    "Salir",
+                    vec!["Hay una operación en curso.".into(), "¿Cancelarla y salir?".into()],
+                    ConfirmAction::CancelAndQuit,
+                ));
+            } else {
+                self.should_quit = true;
+            }
             return Ok(());
         }
 
@@ -263,6 +293,20 @@ impl App {
             (KeyCode::Char('w'), KeyModifiers::CONTROL) => self.active_panel_mut().close_current_tab(),
             (KeyCode::PageDown, KeyModifiers::CONTROL) => self.active_panel_mut().next_tab(),
             (KeyCode::PageUp, KeyModifiers::CONTROL) => self.active_panel_mut().prev_tab(),
+            (KeyCode::F(5), KeyModifiers::NONE) => self.request_transfer(false),
+            (KeyCode::F(6), KeyModifiers::NONE) => self.request_transfer(true),
+            (KeyCode::F(7), KeyModifiers::NONE) => self.request_mkdir(),
+            (KeyCode::F(2), KeyModifiers::NONE) => self.request_rename(),
+            (KeyCode::Delete, KeyModifiers::NONE) => self.request_trash(),
+            (KeyCode::Delete, KeyModifiers::SHIFT) => {
+                self.set_status("El borrado permanente aún no está disponible; Supr envía a la papelera".to_string());
+            }
+            (KeyCode::Char('a'), KeyModifiers::CONTROL) => self.active_panel_mut().active_tab_mut().toggle_mark_all(),
+            (KeyCode::Char('r'), KeyModifiers::CONTROL) => {
+                if let Err(e) = self.refresh_active_panel() {
+                    self.set_status(e.to_string());
+                }
+            }
             _ => match self.focus {
                 FocusArea::LeftPanel | FocusArea::RightPanel => self.handle_panel_key(key),
                 FocusArea::Sidebar => self.handle_sidebar_key(key)?,
@@ -280,7 +324,13 @@ impl App {
 
         let result = match (key.code, key.modifiers) {
             (KeyCode::Esc, _) => {
-                tab.clear_filter();
+                if !tab.clear_filter() && !tab.clear_marks() && self.ops.is_busy() {
+                    self.dialog = Some(Dialog::confirm(
+                        "Cancelar operación",
+                        vec!["¿Cancelar la operación en curso y las que están en cola?".into()],
+                        ConfirmAction::CancelOperation,
+                    ));
+                }
                 Ok(())
             }
             (KeyCode::Backspace, KeyModifiers::NONE) if filtering => {
@@ -301,6 +351,165 @@ impl App {
 
         if let Err(e) = result {
             self.set_status(e.to_string());
+        }
+    }
+
+    /// Keys while a dialog is open
+    fn handle_dialog_key(&mut self, key: KeyEvent) {
+        let Some(dialog) = self.dialog.as_mut() else { return };
+        match dialog.handle_key(key) {
+            DialogOutcome::Pending => {}
+            DialogOutcome::Close => self.dialog = None,
+            DialogOutcome::Confirmed(action) => {
+                self.dialog = None;
+                match action {
+                    ConfirmAction::Run(request) => {
+                        self.active_panel_mut().active_tab_mut().clear_marks();
+                        self.ops.enqueue(request);
+                    }
+                    ConfirmAction::CancelOperation => self.ops.cancel_all(),
+                    ConfirmAction::CancelAndQuit => {
+                        self.ops.cancel_all();
+                        self.quit_after_ops = true;
+                    }
+                }
+            }
+            DialogOutcome::Submitted(purpose, name) => {
+                let result = match &purpose {
+                    InputPurpose::Rename(path) => ops_runner::rename_entry(path, &name),
+                    InputPurpose::Mkdir(dir) => ops_runner::create_dir(dir, &name),
+                };
+                match result {
+                    Ok(_) => {
+                        // Keep the dialog open on error so the name can be fixed
+                        self.dialog = None;
+                        self.refresh_all();
+                        self.active_panel_mut().active_tab_mut().select_name(&name);
+                    }
+                    Err(e) => self.set_status(e),
+                }
+            }
+            DialogOutcome::Resolved(resolution) => {
+                self.dialog = None;
+                self.ops.resolve(resolution);
+            }
+            DialogOutcome::CancelOperation => {
+                self.dialog = None;
+                self.ops.cancel_all();
+            }
+        }
+    }
+
+    /// F5/F6: copy or move the marked entries (or the one under the cursor) to the other panel
+    fn request_transfer(&mut self, is_move: bool) {
+        let Some(dest_dir) = self.inactive_panel().map(|p| p.active_tab().current_path.clone()) else {
+            self.set_status("Abre el segundo panel con F3 para elegir el destino".to_string());
+            return;
+        };
+        let tab = self.active_panel().active_tab();
+        let sources = tab.operation_targets();
+        if sources.is_empty() {
+            self.set_status("No hay nada seleccionado".to_string());
+            return;
+        }
+        if is_move && tab.current_path == dest_dir {
+            self.set_status("El destino es la misma carpeta".to_string());
+            return;
+        }
+
+        let (verb, title) = if is_move { ("Mover", "Mover") } else { ("Copiar", "Copiar") };
+        let what = describe_targets(&sources);
+        let dest_label = display_path(&dest_dir);
+        let request = if is_move {
+            OpRequest::Move { sources, dest_dir }
+        } else {
+            OpRequest::Copy { sources, dest_dir }
+        };
+        self.dialog = Some(Dialog::confirm(
+            title,
+            vec![format!("{} {} a:", verb, what), dest_label],
+            ConfirmAction::Run(request),
+        ));
+    }
+
+    /// Supr: send the marked entries (or the one under the cursor) to the trash
+    fn request_trash(&mut self) {
+        let sources = self.active_panel().active_tab().operation_targets();
+        if sources.is_empty() {
+            self.set_status("No hay nada seleccionado".to_string());
+            return;
+        }
+        let what = describe_targets(&sources);
+        let request = OpRequest::Trash { sources };
+        if self.config.general.confirm_trash {
+            self.dialog = Some(Dialog::confirm(
+                "Papelera",
+                vec![format!("¿Enviar {} a la papelera?", what)],
+                ConfirmAction::Run(request),
+            ));
+        } else {
+            self.active_panel_mut().active_tab_mut().clear_marks();
+            self.ops.enqueue(request);
+        }
+    }
+
+    /// F7: ask for the name of a new directory in the current one
+    fn request_mkdir(&mut self) {
+        let dir = self.active_panel().active_tab().current_path.clone();
+        self.dialog = Some(Dialog::input(
+            "Nueva carpeta",
+            format!("Nombre de la nueva carpeta en {}", display_path(&dir)),
+            TextInput::new(""),
+            InputPurpose::Mkdir(dir),
+        ));
+    }
+
+    /// F2: ask for a new name for the entry under the cursor
+    fn request_rename(&mut self) {
+        let Some(entry) = self.active_panel().active_tab().selected_entry() else {
+            self.set_status("No hay nada seleccionado".to_string());
+            return;
+        };
+        let mut input = TextInput::new(&entry.name);
+        if !entry.file_type.is_dir() {
+            input = input.cursor_before_extension();
+        }
+        let path = PathBuf::from(&entry.path);
+        self.dialog = Some(Dialog::input(
+            "Renombrar",
+            format!("Nuevo nombre para «{}»:", entry.name),
+            input,
+            InputPurpose::Rename(path),
+        ));
+    }
+
+    /// Re-read every tab of both panels (keeps the cursor on the same names)
+    pub fn refresh_all(&mut self) {
+        let show_hidden = self.show_hidden;
+        let _ = self.left_panel.refresh(show_hidden);
+        if let Some(panel) = self.right_panel.as_mut() {
+            let _ = panel.refresh(show_hidden);
+        }
+    }
+
+    /// React to the operation queue: conflicts open a dialog, completions refresh the panels
+    fn poll_operations(&mut self) {
+        for event in self.ops.poll() {
+            match event {
+                OpsEvent::Conflict(info) => self.pending_conflict = Some(info),
+                OpsEvent::Finished(request, report) => {
+                    self.refresh_all();
+                    self.set_status(ops_panel::summarize(&request, &report));
+                }
+            }
+        }
+        if self.dialog.is_none() {
+            if let Some(info) = self.pending_conflict.take() {
+                self.dialog = Some(Dialog::conflict(info));
+            }
+        }
+        if self.quit_after_ops && !self.ops.is_busy() {
+            self.should_quit = true;
         }
     }
 
@@ -391,6 +600,7 @@ impl App {
 
     /// Handle application update (called each frame)
     pub fn update(&mut self) -> Result<()> {
+        self.poll_operations();
         self.update_status();
         // Update active panel
         self.active_panel_mut().update()?;
@@ -402,6 +612,24 @@ impl App {
         use crate::layout::render_layout;
         render_layout(self, frame);
     }
+}
+
+/// "«nombre»" for one path, "N elementos" for several
+fn describe_targets(paths: &[PathBuf]) -> String {
+    match paths {
+        [one] => format!("«{}»", one.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+        _ => count_label(paths.len()),
+    }
+}
+
+/// Path with `$HOME` shortened to `~`
+fn display_path(path: &std::path::Path) -> String {
+    if let Some(home) = dirs::home_dir() {
+        if let Ok(rest) = path.strip_prefix(&home) {
+            return if rest.as_os_str().is_empty() { "~".to_string() } else { format!("~/{}", rest.display()) };
+        }
+    }
+    path.display().to_string()
 }
 
 /// Panel state containing tabs and current view

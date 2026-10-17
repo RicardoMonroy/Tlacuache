@@ -50,7 +50,7 @@ pub enum ConflictAction {
 }
 
 /// Conflict resolution result
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConflictResolution {
     pub action: ConflictAction,
     pub new_name: Option<String>, // For Rename/RenameAll

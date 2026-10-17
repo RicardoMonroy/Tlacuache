@@ -1,6 +1,7 @@
 //! Filesystem operations
 
 pub mod listing;
+pub mod ops_runner;
 pub mod volumes;
 
 pub use listing::{DirectoryListing, ListingOptions, list_directory, list_directory_recursive};

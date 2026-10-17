@@ -1,6 +1,7 @@
 //! Tab page implementation
 
 use anyhow::Result;
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use time::{macros::format_description, OffsetDateTime, UtcOffset};
@@ -29,7 +30,7 @@ use ratatui::{
 /// `time` can only query the local offset while the process is single-threaded,
 /// so this must first be called before any thread is spawned (the first
 /// `TabPage::new` during `App::new` does it). Falls back to UTC.
-fn local_offset() -> UtcOffset {
+pub fn local_offset() -> UtcOffset {
     static OFFSET: OnceLock<UtcOffset> = OnceLock::new();
     *OFFSET.get_or_init(|| UtcOffset::current_local_offset().unwrap_or(UtcOffset::UTC))
 }
@@ -61,6 +62,8 @@ pub struct TabPage {
     pub show_hidden: bool,
     /// Quick filter query
     pub filter_query: String,
+    /// Paths of the entries marked for an operation
+    pub marked: HashSet<String>,
     /// Tab title
     pub title: String,
     /// Editable path bar text, `Some` while editing
@@ -91,6 +94,7 @@ impl TabPage {
             view_mode: ViewMode::Columns,
             show_hidden: false,
             filter_query: String::new(),
+            marked: HashSet::new(),
             path_input: None,
             load_error: None,
             table_state: TableState::default(),
@@ -124,6 +128,14 @@ impl TabPage {
             (KeyCode::End, KeyModifiers::NONE) => {
                 self.selected_index = self.files.len().saturating_sub(1);
             }
+            (KeyCode::Insert, KeyModifiers::NONE) | (KeyCode::Down, KeyModifiers::SHIFT) => {
+                self.toggle_mark();
+                self.move_selection(1);
+            }
+            (KeyCode::Up, KeyModifiers::SHIFT) => {
+                self.toggle_mark();
+                self.move_selection(-1);
+            }
             (KeyCode::Enter, KeyModifiers::NONE) => {
                 if let Some(entry) = self.selected_entry() {
                     if entry.file_type.is_dir() || Path::new(&entry.path).is_dir() {
@@ -148,6 +160,45 @@ impl TabPage {
         }
         let max = self.files.len() as isize - 1;
         self.selected_index = (self.selected_index as isize + delta).clamp(0, max) as usize;
+    }
+
+    /// Mark or unmark the entry under the cursor
+    pub fn toggle_mark(&mut self) {
+        if let Some(path) = self.selected_entry().map(|e| e.path.clone()) {
+            if !self.marked.remove(&path) {
+                self.marked.insert(path);
+            }
+        }
+    }
+
+    /// Mark every visible entry, or clear the marks if all are already marked
+    pub fn toggle_mark_all(&mut self) {
+        let all_marked = !self.files.is_empty() && self.files.iter().all(|e| self.marked.contains(&e.path));
+        if all_marked {
+            self.marked.clear();
+        } else {
+            self.marked.extend(self.files.iter().map(|e| e.path.clone()));
+        }
+    }
+
+    /// Clear the marks; returns false if nothing was marked
+    pub fn clear_marks(&mut self) -> bool {
+        let had = !self.marked.is_empty();
+        self.marked.clear();
+        had
+    }
+
+    /// Entries an operation applies to: the marked ones (in listing order),
+    /// or the one under the cursor
+    pub fn operation_targets(&self) -> Vec<PathBuf> {
+        if self.marked.is_empty() {
+            return self.selected_entry().map(|e| vec![PathBuf::from(&e.path)]).unwrap_or_default();
+        }
+        self.all_files
+            .iter()
+            .filter(|e| self.marked.contains(&e.path))
+            .map(|e| PathBuf::from(&e.path))
+            .collect()
     }
 
     /// Start editing the path bar
@@ -225,6 +276,7 @@ impl TabPage {
         self.title = title_for(&path);
         self.current_path = path;
         self.filter_query.clear();
+        self.marked.clear();
         *self.table_state.offset_mut() = 0;
         let _ = self.reload();
     }
@@ -334,6 +386,7 @@ impl TabPage {
         }
 
         sort_entries(&mut entries, true);
+        self.marked.retain(|path| entries.iter().any(|e| &e.path == path));
         self.all_files = entries;
         self.apply_filter();
         Ok(())
@@ -421,7 +474,10 @@ impl TabPage {
             .iter()
             .map(|entry| {
                 let is_dir = entry.file_type.is_dir();
-                let name_style = if is_dir {
+                let marked = self.marked.contains(&entry.path);
+                let name_style = if marked {
+                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                } else if is_dir {
                     Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD)
                 } else if entry.file_type == FileType::Symlink {
                     Style::default().fg(Color::Cyan)
@@ -429,7 +485,7 @@ impl TabPage {
                     Style::default()
                 };
                 let name = Line::from(vec![
-                    Span::styled(format!("{} ", entry.file_type.icon()), name_style),
+                    Span::styled(format!("{} ", if marked { "●" } else { entry.file_type.icon() }), name_style),
                     Span::styled(entry.name.clone(), name_style),
                 ]);
                 let size = if is_dir { String::new() } else { format_bytes(entry.size) };
@@ -485,6 +541,13 @@ impl TabPage {
                 Style::default().fg(Color::Yellow),
             ));
             spans.push(Span::styled(format!(" {} de {}", self.files.len(), self.all_files.len()), dim));
+        }
+        if !self.marked.is_empty() {
+            let bytes: u64 = self.all_files.iter().filter(|e| self.marked.contains(&e.path)).map(|e| e.size).sum();
+            spans.push(Span::styled(
+                format!(" · {} marcados ({})", self.marked.len(), format_bytes(bytes)),
+                Style::default().fg(Color::Yellow),
+            ));
         }
         if self.show_hidden {
             spans.push(Span::styled(" · ocultos visibles", dim));
@@ -643,6 +706,32 @@ mod tests {
         tab.path_input = Some("/no/existe".to_string());
         assert!(tab.handle_path_bar_key(key(KeyCode::Enter)).is_err());
         assert!(tab.path_input.is_some());
+    }
+
+    #[test]
+    fn test_marks_and_operation_targets() {
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        let dir = temp_tree();
+        let mut tab = TabPage::new(dir.path().to_path_buf());
+        // Without marks the cursor entry is the target
+        assert_eq!(tab.operation_targets(), [dir.path().join("Alfa")]);
+
+        tab.handle_key(KeyEvent::new(KeyCode::Insert, KeyModifiers::NONE)).unwrap();
+        tab.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)).unwrap();
+        tab.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::SHIFT)).unwrap();
+        assert_eq!(tab.operation_targets(), [dir.path().join("Alfa"), dir.path().join("b2.txt")]);
+
+        tab.toggle_mark_all();
+        assert_eq!(tab.marked.len(), 4);
+        tab.toggle_mark_all();
+        assert!(tab.marked.is_empty());
+
+        // Marks of entries that disappear are dropped on reload
+        tab.toggle_mark();
+        std::fs::remove_file(dir.path().join("b10.txt")).unwrap();
+        tab.marked.insert(dir.path().join("b10.txt").to_string_lossy().to_string());
+        tab.refresh(false).unwrap();
+        assert!(!tab.marked.iter().any(|p| p.ends_with("b10.txt")));
     }
 
     #[test]
