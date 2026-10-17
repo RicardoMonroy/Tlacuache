@@ -8,9 +8,9 @@ use time::{Duration, OffsetDateTime};
 pub enum AgeBucket {
     /// Just now (0-59 seconds)
     Now,
-    /// Seconds (1-59 minutes)
+    /// Seconds (not produced yet: under a minute is `Now`)
     Seconds(u64),
-    /// Minutes (1-59 hours)
+    /// Minutes (1-59)
     Minutes(u64),
     /// Hours (1-23 hours)
     Hours(u64),
@@ -58,7 +58,7 @@ pub fn calculate_age(entry: &FileEntry, now: OffsetDateTime) -> AgeBucket {
 
     match seconds {
         0..=59 => AgeBucket::Now,
-        60..=3599 => AgeBucket::Seconds(seconds / 60),
+        60..=3599 => AgeBucket::Minutes(seconds / 60),
         3600..=86399 => AgeBucket::Hours(seconds / 3600),
         86400..=2591999 => AgeBucket::Days(seconds / 86400),
         2592000..=31535999 => AgeBucket::Months(seconds / 2592000),
@@ -102,7 +102,8 @@ mod tests {
     fn test_seconds() {
         let entry = make_entry(120);
         let age = calculate_age(&entry, OffsetDateTime::now_utc());
-        assert_eq!(age, AgeBucket::Seconds(2));
+        assert_eq!(age, AgeBucket::Minutes(2));
+        assert_eq!(age.display(), "2m");
     }
 
     #[test]

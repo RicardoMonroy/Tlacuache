@@ -20,6 +20,9 @@ use crate::ui::sidebar::Sidebar;
 use crate::ui::tab_page::count_label;
 use crate::ui::tab_page::{PathBarResult, TabPage};
 
+/// Default time a status message stays visible
+const STATUS_DURATION: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// Global application state
 pub struct App {
     /// Application configuration
@@ -54,6 +57,8 @@ pub struct App {
     pub status_message: Option<String>,
     /// Status message timestamp
     pub status_timestamp: Option<std::time::Instant>,
+    /// How long the current status message stays visible
+    status_duration: std::time::Duration,
     /// Modal dialog on top of everything, if any
     pub dialog: Option<Dialog>,
     /// File operation queue
@@ -66,34 +71,54 @@ pub struct App {
 
 impl App {
     /// Create a new application instance
-    pub fn new(config: Config, event_tx: mpsc::UnboundedSender<AppEvent>) -> Result<Self> {
-        let home_dir = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+    /// Create the application, applying `config`. Both panels open in
+    /// `start_dir` (the home directory if `None`).
+    pub fn new(config: Config, start_dir: Option<PathBuf>, event_tx: mpsc::UnboundedSender<AppEvent>) -> Result<Self> {
+        let start_dir = start_dir
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(|| PathBuf::from("/"));
+        let show_hidden = config.general.show_hidden;
 
-        let left_panel = Panel::new(home_dir.clone(), config.general.default_view)?;
-        let right_panel = if config.general.dual_pane {
-            Some(Panel::new(home_dir, config.general.default_view)?)
+        let mut left_panel = Panel::new(start_dir.clone(), config.general.default_view)?;
+        let mut right_panel = if config.general.dual_pane {
+            Some(Panel::new(start_dir, config.general.default_view)?)
         } else {
             None
         };
+        if show_hidden {
+            left_panel.refresh(true)?;
+            if let Some(panel) = right_panel.as_mut() {
+                panel.refresh(true)?;
+            }
+        }
         let right_panel_present = right_panel.is_some();
+
+        let mut sidebar = Sidebar::new();
+        sidebar.set_favorites(&config.favorites);
+
+        let preview_position = match config.preview.position {
+            tlacuache_tui_core::config::PreviewPosition::Bottom => crate::layout::PreviewPosition::Bottom,
+            tlacuache_tui_core::config::PreviewPosition::Right => crate::layout::PreviewPosition::Right,
+        };
 
         Ok(Self {
             config,
             left_panel,
             right_panel,
             active_panel_index: 0,
-            sidebar: Sidebar::new(),
+            sidebar,
             sidebar_visible: true,
-            preview_position: crate::layout::PreviewPosition::Bottom,
+            preview_position,
             preview_visible: true,
             focus: FocusArea::LeftPanel,
             event_tx,
             should_quit: false,
             dual_pane: right_panel_present,
             size: Rect::default(),
-            show_hidden: false,
+            show_hidden,
             status_message: None,
             status_timestamp: None,
+            status_duration: STATUS_DURATION,
             dialog: None,
             ops: OpsPanel::new(),
             pending_conflict: None,
@@ -584,14 +609,20 @@ impl App {
 
     /// Set status message
     pub fn set_status(&mut self, message: String) {
-        self.status_message = Some(message);
-        self.status_timestamp = Some(std::time::Instant::now());
+        self.set_status_for(message, STATUS_DURATION);
     }
 
-    /// Clear status message if expired (older than 3 seconds)
+    /// Set a status message that stays visible for `duration`
+    pub fn set_status_for(&mut self, message: String, duration: std::time::Duration) {
+        self.status_message = Some(message);
+        self.status_timestamp = Some(std::time::Instant::now());
+        self.status_duration = duration;
+    }
+
+    /// Clear status message once it has expired
     pub fn update_status(&mut self) {
         if let Some(ts) = self.status_timestamp {
-            if ts.elapsed() > std::time::Duration::from_secs(3) {
+            if ts.elapsed() > self.status_duration {
                 self.status_message = None;
                 self.status_timestamp = None;
             }

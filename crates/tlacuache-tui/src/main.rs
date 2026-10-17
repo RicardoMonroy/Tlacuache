@@ -1,12 +1,8 @@
 //! Tlacuache TUI - Main entry point
 
 use anyhow::Result;
-use crossterm::{
-    execute,
-    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
-};
-use ratatui::{Terminal, backend::CrosstermBackend};
-use std::io;
+use clap::Parser;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
 
@@ -15,8 +11,47 @@ use tlacuache_tui::{
     event_handler::{EventHandler, AppEvent, process_event},
     init_terminal, restore_terminal,
 };
+use tlacuache_tui_core::config::Config;
+
+/// Gestor de archivos para la terminal
+#[derive(Parser)]
+#[command(name = "tlacuache-tui", version)]
+struct Args {
+    /// Archivo de configuración (por defecto ~/.config/tlacuache-tui/config.toml)
+    #[arg(short, long, value_name = "RUTA")]
+    config: Option<PathBuf>,
+
+    /// Carpeta inicial (por defecto la carpeta personal)
+    #[arg(value_name = "CARPETA")]
+    dir: Option<PathBuf>,
+}
+
+/// Load the configuration; on error start with the defaults and return a warning
+fn load_config(path: Option<&PathBuf>) -> (Config, Vec<String>) {
+    let result = match path {
+        Some(path) => Config::load_from(path),
+        None => Config::load(),
+    };
+    let (config, mut warnings) = match result {
+        Ok(config) => (config, Vec::new()),
+        Err(e) => (Config::default(), vec![format!("{} — se usan los valores por defecto", e)]),
+    };
+    if !config.keys.bindings.is_empty() {
+        warnings.push("La sección [keys] de la configuración aún no se aplica".to_string());
+    }
+    (config, warnings)
+}
 
 fn main() -> Result<()> {
+    let args = Args::parse();
+
+    let start_dir = match &args.dir {
+        Some(dir) if !dir.is_dir() => anyhow::bail!("No es una carpeta: {}", dir.display()),
+        Some(dir) => Some(dir.canonicalize().unwrap_or_else(|_| dir.clone())),
+        None => None,
+    };
+    let (config, warnings) = load_config(args.config.as_ref());
+
     // Initialize logging
     tracing_subscriber::fmt::init();
 
@@ -27,8 +62,10 @@ fn main() -> Result<()> {
     let (event_tx, mut event_rx) = mpsc::unbounded_channel();
 
     // Create app
-    let config = tlacuache_tui_core::config::Config::default();
-    let app = App::new(config, event_tx.clone())?;
+    let mut app = App::new(config, start_dir, event_tx.clone())?;
+    if !warnings.is_empty() {
+        app.set_status_for(warnings.join(" · "), std::time::Duration::from_secs(10));
+    }
     let app_handle = Arc::new(Mutex::new(app));
 
     // Create event handler for background thread

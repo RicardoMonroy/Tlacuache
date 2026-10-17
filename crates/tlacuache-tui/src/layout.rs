@@ -121,6 +121,9 @@ pub struct PanelRenderOptions {
     pub preview_position: PreviewPosition,
     /// Maximum bytes read for text previews
     pub max_text_bytes: usize,
+    /// Preview area limits from the config (0 = no limit)
+    pub max_preview_width: u16,
+    pub max_preview_height: u16,
 }
 
 /// Render the main application layout
@@ -143,6 +146,8 @@ pub fn render_layout(app: &mut App, frame: &mut Frame) {
             preview_visible: app.preview_visible,
             preview_position: app.preview_position,
             max_text_bytes: app.config.preview.max_text_bytes,
+            max_preview_width: app.config.preview.max_preview_width.min(u16::MAX as usize) as u16,
+            max_preview_height: app.config.preview.max_preview_height.min(u16::MAX as usize) as u16,
         }
     };
     let left_options = panel_options(0);
@@ -250,7 +255,11 @@ pub fn render_panel(frame: &mut Frame, panel: &mut Panel, area: Rect, opts: Pane
     let (list_column, preview_area) = if opts.preview_visible && preview_fits {
         match opts.preview_position {
             PreviewPosition::Bottom => {
-                let height = (body.height * 2 / 5).max(8);
+                let mut height = (body.height * 2 / 5).max(8);
+                if opts.max_preview_height > 0 {
+                    // +1 for the separator line
+                    height = height.min(opts.max_preview_height.saturating_add(1));
+                }
                 let split = Layout::default()
                     .direction(Direction::Vertical)
                     .constraints([Constraint::Min(0), Constraint::Length(height)])
@@ -260,7 +269,13 @@ pub fn render_panel(frame: &mut Frame, panel: &mut Panel, area: Rect, opts: Pane
             PreviewPosition::Right => {
                 let split = Layout::default()
                     .direction(Direction::Horizontal)
-                    .constraints([Constraint::Percentage(55), Constraint::Percentage(45)])
+                    .constraints(if opts.max_preview_width > 0 {
+                        // +1 for the separator column
+                        let width = (body.width * 45 / 100).min(opts.max_preview_width.saturating_add(1));
+                        [Constraint::Min(0), Constraint::Length(width)]
+                    } else {
+                        [Constraint::Percentage(55), Constraint::Percentage(45)]
+                    })
                     .split(body);
                 (split[0], Some(split[1]))
             }

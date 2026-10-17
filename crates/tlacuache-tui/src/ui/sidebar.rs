@@ -9,7 +9,7 @@ use ratatui::{
 };
 use std::path::PathBuf;
 
-use tlacuache_tui_core::config::FavoriteGroup;
+use tlacuache_tui_core::config::{expand_home, FavoriteGroup};
 
 /// Sidebar section types
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,8 +31,8 @@ pub struct Sidebar {
     places: Vec<SidebarEntry>,
     /// Device entries
     devices: Vec<SidebarEntry>,
-    /// Favorite groups
-    favorites: Vec<FavoriteGroup>,
+    /// Favorites from every group, flattened
+    favorites: Vec<SidebarEntry>,
     /// Whether sidebar is focused
     focused: bool,
 }
@@ -188,9 +188,22 @@ impl Sidebar {
         }
     }
 
-    /// Set favorite groups
-    pub fn set_favorites(&mut self, favorites: Vec<FavoriteGroup>) {
-        self.favorites = favorites;
+    /// Set favorite groups (paths may start with `~`)
+    pub fn set_favorites(&mut self, groups: &[FavoriteGroup]) {
+        self.favorites = groups
+            .iter()
+            .flat_map(|group| {
+                group.paths.iter().map(move |raw| {
+                    let path = expand_home(raw);
+                    let base = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().to_string())
+                        .unwrap_or_else(|| raw.clone());
+                    let name = if group.group.is_empty() { base } else { format!("{} › {}", group.group, base) };
+                    SidebarEntry { name, path, icon: "", entry_type: SidebarEntryType::Favorite }
+                })
+            })
+            .collect();
     }
 
     /// Get the currently selected entry
@@ -204,11 +217,7 @@ impl Sidebar {
         match self.current_section {
             SidebarSection::Places => &self.places,
             SidebarSection::Devices => &self.devices,
-            SidebarSection::Favorites => {
-                // For favorites, we flatten the groups
-                // This is a simplified version - in reality we'd need a different structure
-                &[]
-            }
+            SidebarSection::Favorites => &self.favorites,
         }
     }
 
@@ -217,9 +226,7 @@ impl Sidebar {
         match self.current_section {
             SidebarSection::Places => self.places.len(),
             SidebarSection::Devices => self.devices.len(),
-            SidebarSection::Favorites => {
-                self.favorites.iter().map(|g| g.paths.len()).sum()
-            }
+            SidebarSection::Favorites => self.favorites.len(),
         }
     }
 
@@ -325,20 +332,7 @@ impl Sidebar {
         let entries: Vec<SidebarEntry> = match self.current_section {
             SidebarSection::Places => self.places.clone(),
             SidebarSection::Devices => self.devices.clone(),
-            SidebarSection::Favorites => {
-                // For favorites, we flatten the groups
-                self.favorites.iter()
-                    .flat_map(|g| g.paths.iter().map(|p| {
-                        let path_buf = PathBuf::from(p);
-                        SidebarEntry {
-                            name: path_buf.file_name().unwrap_or_default().to_string_lossy().to_string(),
-                            path: path_buf,
-                            icon: "♥",
-                            entry_type: SidebarEntryType::Favorite,
-                        }
-                    }))
-                    .collect()
-            }
+            SidebarSection::Favorites => self.favorites.clone(),
         };
         
         let items: Vec<ListItem> = entries.iter().map(|entry| {
@@ -376,10 +370,7 @@ impl Sidebar {
         let status_text = match self.current_section {
             SidebarSection::Places => format!(" {} lugares ", self.places.len()),
             SidebarSection::Devices => format!(" {} unidades ", self.devices.len()),
-            SidebarSection::Favorites => {
-                let total: usize = self.favorites.iter().map(|g| g.paths.len()).sum();
-                format!(" {} favoritos ", total)
-            }
+            SidebarSection::Favorites => format!(" {} favoritos ", self.favorites.len()),
         };
 
         let list = List::new(items)

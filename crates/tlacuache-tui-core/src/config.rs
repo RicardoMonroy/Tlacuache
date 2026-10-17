@@ -9,25 +9,13 @@ use crate::keymap::{Action, KeyBinding};
 
 /// Configuration for general application behavior
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GeneralConfig {
-    #[serde(default = "default_true")]
     pub show_hidden: bool,
-    #[serde(default = "default_true")]
     pub dual_pane: bool,
-    #[serde(default)]
     pub confirm_trash: bool,
-    #[serde(default = "default_view")]
     pub default_view: ViewMode,
-    #[serde(default = "default_true")]
     pub show_thumbnails: bool,
-}
-
-fn default_true() -> bool {
-    true
-}
-
-fn default_view() -> ViewMode {
-    ViewMode::Columns
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -40,23 +28,12 @@ pub enum ViewMode {
 
 /// Preview configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct PreviewConfig {
-    #[serde(default = "default_preview_position")]
     pub position: PreviewPosition,
-    #[serde(default = "default_max_text_bytes")]
     pub max_text_bytes: usize,
-    #[serde(default)]
     pub max_preview_width: usize,
-    #[serde(default)]
     pub max_preview_height: usize,
-}
-
-fn default_preview_position() -> PreviewPosition {
-    PreviewPosition::Bottom
-}
-
-fn default_max_text_bytes() -> usize {
-    1_048_576 // 1 MiB
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -68,27 +45,14 @@ pub enum PreviewPosition {
 
 /// Terminal configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TerminalConfig {
-    #[serde(default)]
     pub shell: String,
-    #[serde(default)]
     pub font: String,
-    #[serde(default = "default_font_size")]
     pub font_size: u16,
-    #[serde(default = "default_true")]
     pub sync_panel_to_terminal: bool,
-    #[serde(default = "default_true")]
     pub sync_terminal_to_panel: bool,
-    #[serde(default = "default_bell_style")]
     pub bell_style: BellStyle,
-}
-
-fn default_font_size() -> u16 {
-    11
-}
-
-fn default_bell_style() -> BellStyle {
-    BellStyle::None
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -101,27 +65,12 @@ pub enum BellStyle {
 
 /// Theme configuration
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ThemeConfig {
-    #[serde(default = "default_theme_name")]
     pub name: String,
-    #[serde(default)]
     pub follow_system: bool,
-    #[serde(default = "default_light_theme")]
     pub light: String,
-    #[serde(default = "default_dark_theme")]
     pub dark: String,
-}
-
-fn default_theme_name() -> String {
-    "nord".to_string()
-}
-
-fn default_light_theme() -> String {
-    "claro".to_string()
-}
-
-fn default_dark_theme() -> String {
-    "nord".to_string()
 }
 
 /// Favorite group configuration
@@ -158,17 +107,18 @@ pub struct Config {
 impl Config {
     /// Load configuration from the standard config file location
     pub fn load() -> Result<Self> {
-        let config_path = Self::config_path()?;
-        if config_path.exists() {
-            let content = std::fs::read_to_string(&config_path)?;
-            let mut config: Config = toml::from_str(&content)?;
-            config.merge_with_defaults();
-            Ok(config)
-        } else {
-            let mut config = Config::default();
-            config.merge_with_defaults();
-            Ok(config)
-        }
+        Self::load_from(&Self::config_path()?)
+    }
+
+    /// Load configuration from `path`; a missing file gives the defaults.
+    /// Missing keys and sections take their default values.
+    pub fn load_from(path: &Path) -> Result<Self> {
+        let content = match std::fs::read_to_string(path) {
+            Ok(content) => content,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
+            Err(e) => return Err(anyhow::anyhow!("No se pudo leer {}: {}", path.display(), e)),
+        };
+        toml::from_str(&content).map_err(|e| anyhow::anyhow!("Error en {}: {}", path.display(), e.message()))
     }
 
     /// Get the default configuration directory
@@ -188,37 +138,6 @@ impl Config {
         let base = dirs::state_dir()
             .ok_or_else(|| anyhow::anyhow!("Could not determine state directory"))?;
         Ok(base.join("tlacuache-tui").join("session.toml"))
-    }
-
-    /// Merge with default values for any missing fields
-    fn merge_with_defaults(&mut self) {
-        let defaults = Config::default();
-        // General
-        if self.general.show_hidden == defaults.general.show_hidden
-            && self.general.dual_pane == defaults.general.dual_pane
-            && self.general.confirm_trash == defaults.general.confirm_trash
-            && self.general.default_view == defaults.general.default_view
-            && self.general.show_thumbnails == defaults.general.show_thumbnails
-        {
-            // All defaults, nothing to merge
-        }
-        // Preview
-        let _ = self.preview.position == defaults.preview.position
-            && self.preview.max_text_bytes == defaults.preview.max_text_bytes
-            && self.preview.max_preview_width == defaults.preview.max_preview_width
-            && self.preview.max_preview_height == defaults.preview.max_preview_height;
-        // Terminal
-        let _ = self.terminal.shell == defaults.terminal.shell
-            && self.terminal.font == defaults.terminal.font
-            && self.terminal.font_size == defaults.terminal.font_size
-            && self.terminal.sync_panel_to_terminal == defaults.terminal.sync_panel_to_terminal
-            && self.terminal.sync_terminal_to_panel == defaults.terminal.sync_terminal_to_panel
-            && self.terminal.bell_style == defaults.terminal.bell_style;
-        // Theme
-        let _ = self.theme.name == defaults.theme.name
-            && self.theme.follow_system == defaults.theme.follow_system
-            && self.theme.light == defaults.theme.light
-            && self.theme.dark == defaults.theme.dark;
     }
 
     /// Save configuration to the standard config file location
@@ -301,6 +220,15 @@ impl Default for ThemeConfig {
             light: "claro".to_string(),
             dark: "nord".to_string(),
         }
+    }
+}
+
+/// Expand a leading `~` to the home directory
+pub fn expand_home(path: &str) -> PathBuf {
+    match (path, dirs::home_dir()) {
+        ("~", Some(home)) => home,
+        (p, Some(home)) if p.starts_with("~/") => home.join(&p[2..]),
+        (p, _) => PathBuf::from(p),
     }
 }
 
@@ -428,6 +356,48 @@ dual_pane = false
         // Other fields should have defaults
         assert!(!config.general.confirm_trash);
         assert_eq!(config.general.default_view, ViewMode::Columns);
+    }
+
+    #[test]
+    fn test_partial_section_keeps_documented_defaults() {
+        // Only dual_pane in [general]: show_hidden must stay false (it used to become true)
+        let config: Config = toml::from_str("[general]\ndual_pane = false\n[preview]\nposition = \"right\"").unwrap();
+        assert!(!config.general.show_hidden);
+        assert!(!config.general.dual_pane);
+        assert_eq!(config.preview.position, PreviewPosition::Right);
+        assert_eq!(config.preview.max_text_bytes, 1_048_576);
+        assert_eq!(config.theme.name, "nord");
+    }
+
+    #[test]
+    fn test_default_template_parses_to_defaults() {
+        let config: Config = toml::from_str(DEFAULT_CONFIG_TOML).unwrap();
+        assert!(!config.general.show_hidden);
+        assert!(config.general.dual_pane);
+    }
+
+    #[test]
+    fn test_load_from_missing_invalid_and_favorites() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        assert!(Config::load_from(&path).unwrap().general.dual_pane);
+
+        std::fs::write(&path, "[general]\nshow_hidden = \"si\"\n").unwrap();
+        let err = Config::load_from(&path).unwrap_err().to_string();
+        assert!(err.contains("config.toml"), "{}", err);
+
+        std::fs::write(&path, "[[favorites]]\ngroup = \"Dev\"\npaths = [\"~/dev\", \"/srv\"]\n").unwrap();
+        let config = Config::load_from(&path).unwrap();
+        assert_eq!(config.favorites[0].paths, ["~/dev", "/srv"]);
+    }
+
+    #[test]
+    fn test_expand_home() {
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(expand_home("~"), home);
+        assert_eq!(expand_home("~/dev"), home.join("dev"));
+        assert_eq!(expand_home("/srv"), PathBuf::from("/srv"));
+        assert_eq!(expand_home("~otro"), PathBuf::from("~otro"));
     }
 
     #[test]
