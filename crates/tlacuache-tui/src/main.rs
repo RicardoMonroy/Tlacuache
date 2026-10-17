@@ -2,6 +2,9 @@
 
 use anyhow::Result;
 use clap::Parser;
+use ratatui::backend::CrosstermBackend;
+use ratatui::Terminal;
+use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::sync::{mpsc, Mutex};
@@ -56,8 +59,21 @@ fn main() -> Result<()> {
     tracing_subscriber::fmt::init();
 
     // Setup terminal
-    let mut terminal = init_terminal()?;
+    let mut terminal = init_terminal(config.general.mouse)?;
+    // Restore the terminal even when the app ends with an error
+    let result = run(&mut terminal, config, keymap, start_dir, warnings);
+    restore_terminal(&mut terminal)?;
+    result
+}
 
+/// Run the app until it quits
+fn run(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    config: Config,
+    keymap: KeyMap,
+    start_dir: Option<PathBuf>,
+    warnings: Vec<String>,
+) -> Result<()> {
     // Create event channel
     let (event_tx, mut event_rx) = mpsc::unbounded_channel();
 
@@ -116,8 +132,6 @@ fn main() -> Result<()> {
     // Cleanup - signal event thread to stop
     let _ = event_tx.send(AppEvent::Quit);
     event_thread.join().unwrap();
-
-    restore_terminal(&mut terminal)?;
 
     Ok(())
 }

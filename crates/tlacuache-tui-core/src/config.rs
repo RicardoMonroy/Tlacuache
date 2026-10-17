@@ -16,6 +16,9 @@ pub struct GeneralConfig {
     pub show_thumbnails: bool,
     /// Initial sidebar width in columns (Alt+Shift+←/→ changes it)
     pub sidebar_width: u16,
+    /// Use the mouse (click, double click, wheel, drag the sidebar border).
+    /// While it is on, the terminal can't select text with the mouse.
+    pub mouse: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -179,6 +182,7 @@ impl Default for GeneralConfig {
             default_view: ViewMode::Columns,
             show_thumbnails: true,
             sidebar_width: 22,
+            mouse: true,
         }
     }
 }
@@ -250,6 +254,11 @@ pub const DEFAULT_CONFIG_TOML: &str = r#"
 
 # Initial sidebar width in columns (Alt+Shift+←/→ changes it while running)
 # sidebar_width = 22
+
+# Use the mouse: click to select, double click to open, wheel to scroll,
+# drag the sidebar border to resize it. Turn it off to select text with
+# the mouse in the terminal (many terminals also allow Shift+drag)
+# mouse = true
 
 [preview]
 # Preview panel position: "bottom" or "right"
@@ -383,6 +392,7 @@ dual_pane = false
         // Other fields should have defaults
         assert!(!config.general.confirm_trash);
         assert_eq!(config.general.default_view, ViewMode::Columns);
+        assert!(config.general.mouse);
     }
 
     #[test]

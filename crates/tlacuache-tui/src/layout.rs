@@ -127,6 +127,100 @@ pub struct PanelRenderOptions {
     pub max_preview_height: u16,
 }
 
+/// How the panel `index` (0 = left, 1 = right) is drawn
+pub fn panel_render_options(app: &App, index: usize) -> PanelRenderOptions {
+    let active = app.active_panel_index == index;
+    PanelRenderOptions {
+        focused: active && matches!(app.focus, FocusArea::LeftPanel | FocusArea::RightPanel | FocusArea::PathBar),
+        editing_path: active && app.focus == FocusArea::PathBar,
+        preview_visible: app.preview_visible,
+        preview_position: app.preview_position,
+        max_text_bytes: app.config.preview.max_text_bytes,
+        max_preview_width: app.config.preview.max_preview_width.min(u16::MAX as usize) as u16,
+        max_preview_height: app.config.preview.max_preview_height.min(u16::MAX as usize) as u16,
+    }
+}
+
+/// Areas inside a panel's border
+#[derive(Debug, Clone, Copy)]
+pub struct PanelAreas {
+    /// Tab strip
+    pub tab_bar: Rect,
+    /// File list (its first row is the column header)
+    pub list: Rect,
+    /// One-line status under the list
+    pub status: Rect,
+    /// Preview and details, if shown
+    pub preview: Option<Rect>,
+    /// Embedded terminal (zero height when hidden)
+    pub terminal: Rect,
+}
+
+/// Split a panel drawn in `area` into its parts
+pub fn panel_areas(panel: &Panel, area: Rect, opts: PanelRenderOptions) -> PanelAreas {
+    let inner = Block::default().borders(Borders::ALL).inner(area);
+
+    // Vertical split: tabs | body | terminal
+    let terminal_height = if panel.terminal_visible {
+        ((inner.height as f32 * panel.terminal_height_ratio) as u16).clamp(3, inner.height / 2)
+    } else {
+        0
+    };
+    let rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(terminal_height),
+        ])
+        .split(inner);
+    let (tab_bar, body, terminal) = (rows[0], rows[1], rows[2]);
+
+    // Body: list + status, with the preview area below or to the right
+    let preview_fits = match opts.preview_position {
+        PreviewPosition::Bottom => body.height >= 14,
+        PreviewPosition::Right => body.width >= 60,
+    };
+    let (list_column, preview) = if opts.preview_visible && preview_fits {
+        match opts.preview_position {
+            PreviewPosition::Bottom => {
+                let mut height = (body.height * 2 / 5).max(8);
+                if opts.max_preview_height > 0 {
+                    // +1 for the separator line
+                    height = height.min(opts.max_preview_height.saturating_add(1));
+                }
+                let split = Layout::default()
+                    .direction(Direction::Vertical)
+                    .constraints([Constraint::Min(0), Constraint::Length(height)])
+                    .split(body);
+                (split[0], Some(split[1]))
+            }
+            PreviewPosition::Right => {
+                let split = Layout::default()
+                    .direction(Direction::Horizontal)
+                    .constraints(if opts.max_preview_width > 0 {
+                        // +1 for the separator column
+                        let width = (body.width * 45 / 100).min(opts.max_preview_width.saturating_add(1));
+                        [Constraint::Min(0), Constraint::Length(width)]
+                    } else {
+                        [Constraint::Percentage(55), Constraint::Percentage(45)]
+                    })
+                    .split(body);
+                (split[0], Some(split[1]))
+            }
+        }
+    } else {
+        (body, None)
+    };
+
+    let list_rows = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Min(0), Constraint::Length(1)])
+        .split(list_column);
+
+    PanelAreas { tab_bar, list: list_rows[0], status: list_rows[1], preview, terminal }
+}
+
 /// Render the main application layout
 pub fn render_layout(app: &mut App, frame: &mut Frame) {
     let area = frame.area();
@@ -138,21 +232,8 @@ pub fn render_layout(app: &mut App, frame: &mut Frame) {
         app.sidebar.render(frame, sidebar_area, app.focus == FocusArea::Sidebar);
     }
 
-    let panel_options = |index: usize| {
-        let active = app.active_panel_index == index;
-        PanelRenderOptions {
-            focused: active
-                && matches!(app.focus, FocusArea::LeftPanel | FocusArea::RightPanel | FocusArea::PathBar),
-            editing_path: active && app.focus == FocusArea::PathBar,
-            preview_visible: app.preview_visible,
-            preview_position: app.preview_position,
-            max_text_bytes: app.config.preview.max_text_bytes,
-            max_preview_width: app.config.preview.max_preview_width.min(u16::MAX as usize) as u16,
-            max_preview_height: app.config.preview.max_preview_height.min(u16::MAX as usize) as u16,
-        }
-    };
-    let left_options = panel_options(0);
-    let right_options = panel_options(1);
+    let left_options = panel_render_options(app, 0);
+    let right_options = panel_render_options(app, 1);
 
     render_panel(frame, &mut app.left_panel, layout.left_panel, left_options);
     if let (Some(right_area), Some(right_panel)) = (layout.right_panel, app.right_panel.as_mut()) {
@@ -167,12 +248,14 @@ pub fn render_layout(app: &mut App, frame: &mut Frame) {
         render_status_message(frame, area, msg);
     }
 
+    // The mouse only reaches what is inside the topmost modal
+    app.modal_area = None;
     if let Some(help) = app.help.as_mut() {
-        help.render(frame, area);
+        app.modal_area = Some(help.render(frame, area));
     }
 
     if let Some(dialog) = &app.dialog {
-        dialog.render(frame, area);
+        app.modal_area = Some(dialog.render(frame, area));
     }
 }
 
@@ -235,85 +318,27 @@ pub fn render_panel(frame: &mut Frame, panel: &mut Panel, area: Rect, opts: Pane
         .borders(Borders::ALL)
         .border_style(Style::default().fg(border_color))
         .title(title);
-    let inner = block.inner(area);
+    let areas = panel_areas(panel, area, opts);
     frame.render_widget(block, area);
 
-    // Vertical split: tabs | body | terminal
-    let terminal_height = if panel.terminal_visible {
-        ((inner.height as f32 * panel.terminal_height_ratio) as u16).clamp(3, inner.height / 2)
-    } else {
-        0
-    };
-    let rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(1),
-            Constraint::Min(0),
-            Constraint::Length(terminal_height),
-        ])
-        .split(inner);
-    let (tab_bar_area, body, terminal_area) = (rows[0], rows[1], rows[2]);
-
-    render_tab_bar(panel, frame, tab_bar_area);
-
-    // Body: list + status, with the preview area below or to the right
-    let preview_fits = match opts.preview_position {
-        PreviewPosition::Bottom => body.height >= 14,
-        PreviewPosition::Right => body.width >= 60,
-    };
-    let (list_column, preview_area) = if opts.preview_visible && preview_fits {
-        match opts.preview_position {
-            PreviewPosition::Bottom => {
-                let mut height = (body.height * 2 / 5).max(8);
-                if opts.max_preview_height > 0 {
-                    // +1 for the separator line
-                    height = height.min(opts.max_preview_height.saturating_add(1));
-                }
-                let split = Layout::default()
-                    .direction(Direction::Vertical)
-                    .constraints([Constraint::Min(0), Constraint::Length(height)])
-                    .split(body);
-                (split[0], Some(split[1]))
-            }
-            PreviewPosition::Right => {
-                let split = Layout::default()
-                    .direction(Direction::Horizontal)
-                    .constraints(if opts.max_preview_width > 0 {
-                        // +1 for the separator column
-                        let width = (body.width * 45 / 100).min(opts.max_preview_width.saturating_add(1));
-                        [Constraint::Min(0), Constraint::Length(width)]
-                    } else {
-                        [Constraint::Percentage(55), Constraint::Percentage(45)]
-                    })
-                    .split(body);
-                (split[0], Some(split[1]))
-            }
-        }
-    } else {
-        (body, None)
-    };
-
-    let list_rows = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Min(0), Constraint::Length(1)])
-        .split(list_column);
+    render_tab_bar(panel, frame, areas.tab_bar);
 
     let tab = panel.active_tab_mut();
-    tab.render_file_list(frame, list_rows[0], opts.focused);
-    tab.render_status(frame, list_rows[1]);
+    tab.render_file_list(frame, areas.list, opts.focused);
+    tab.render_status(frame, areas.status);
 
     let separator = Style::default().fg(Color::DarkGray);
-    if let Some(preview_area) = preview_area {
+    if let Some(preview_area) = areas.preview {
         render_preview_area(frame, tab, preview_area, opts, separator);
     }
 
-    if terminal_height > 0 {
+    if areas.terminal.height > 0 {
         let block = Block::default()
             .borders(Borders::TOP)
             .border_style(separator)
             .title(Span::styled(" Terminal ", separator));
-        let inner = block.inner(terminal_area);
-        frame.render_widget(block, terminal_area);
+        let inner = block.inner(areas.terminal);
+        frame.render_widget(block, areas.terminal);
         tab.render_terminal(frame, inner);
     }
 }
@@ -378,11 +403,7 @@ fn render_preview_area(
 
 /// Render the tab strip of a panel (one line, no border)
 fn render_tab_bar(panel: &Panel, frame: &mut Frame, area: Rect) {
-    let titles: Vec<Line> = panel
-        .tabs
-        .iter()
-        .map(|tab| Line::from(format!(" {} ", tab.title)))
-        .collect();
+    let titles: Vec<Line> = panel.tabs.iter().map(|tab| Line::from(tab_label(&tab.title))).collect();
 
     let tabs = Tabs::new(titles)
         .select(panel.active_tab_index)
@@ -394,6 +415,29 @@ fn render_tab_bar(panel: &Panel, frame: &mut Frame, area: Rect) {
     frame.render_widget(tabs, area);
 }
 
+/// Text of a tab in the tab strip
+fn tab_label(title: &str) -> String {
+    format!(" {} ", title)
+}
+
+/// Which tab is drawn at column `offset` of the tab strip (the `│`
+/// dividers between tabs belong to none)
+pub fn tab_at<'a>(titles: impl IntoIterator<Item = &'a str>, offset: u16) -> Option<usize> {
+    let mut x = 0u16;
+    for (i, title) in titles.into_iter().enumerate() {
+        let width = Line::from(tab_label(title)).width() as u16;
+        if offset < x + width {
+            return Some(i);
+        }
+        // Skip the divider
+        x += width + 1;
+        if offset < x {
+            return None;
+        }
+    }
+    None
+}
+
 /// Render a transient status message on the last screen line
 pub fn render_status_message(frame: &mut Frame, area: Rect, message: &str) {
     let status_area = Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1);
@@ -402,4 +446,24 @@ pub fn render_status_message(frame: &mut Frame, area: Rect, message: &str) {
         Style::default().fg(Color::Black).bg(Color::Yellow),
     )));
     frame.render_widget(paragraph, status_area);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tab_at_maps_columns_to_tabs() {
+        // " uno " (0..5) │ " ñandú " (6..13) │ " x " (14..17)
+        let titles = ["uno", "ñandú", "x"];
+        assert_eq!(tab_at(titles, 0), Some(0));
+        assert_eq!(tab_at(titles, 4), Some(0));
+        assert_eq!(tab_at(titles, 5), None);
+        assert_eq!(tab_at(titles, 6), Some(1));
+        assert_eq!(tab_at(titles, 12), Some(1));
+        assert_eq!(tab_at(titles, 13), None);
+        assert_eq!(tab_at(titles, 16), Some(2));
+        assert_eq!(tab_at(titles, 17), None);
+        assert_eq!(tab_at([], 0), None);
+    }
 }

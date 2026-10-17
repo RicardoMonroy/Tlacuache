@@ -159,7 +159,7 @@
     - Desde el separador entre sidebar y área central: redimensionar ancho de sidebar.
     - Desde el separador entre panel y preview/terminal: redimensionar esa división.
     - Desde una pestaña arrastra hacia fuera del tab strip: crear una nueva ventana (no implementado en v0.1, pero se reservará la acción para futuro multi-ventana o détach).
-- El mouse se puede desactivar completamente mediante una opción en config (`general.enable_mouse = false`) o temporalmente manteniendo presionada la tecla `Shift` al hacer clic (muchos terminals liberan el mouse a la aplicación cuando se mantiene Shift).
+- El mouse se puede desactivar completamente mediante una opción en config (`general.mouse = false`) o temporalmente manteniendo presionada la tecla `Shift` al hacer clic (muchos terminals liberan el mouse a la aplicación cuando se mantiene Shift).
 **Consecuencias:**
 - Añadir lógica de manejo de mouse aumentará ligeramente el tamaño del código de widgets.
 - Mejorará la experiencia de usuario para aquellos que vienen de entornos GUI y están acostumbrados al mouse para tareas simples.

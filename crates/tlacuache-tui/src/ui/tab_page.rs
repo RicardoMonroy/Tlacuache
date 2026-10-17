@@ -128,17 +128,36 @@ impl TabPage {
             (KeyCode::End, KeyModifiers::NONE) => {
                 self.selected_index = self.files.len().saturating_sub(1);
             }
-            (KeyCode::Enter, KeyModifiers::NONE) => {
-                if let Some(entry) = self.selected_entry() {
-                    if entry.file_type.is_dir() || Path::new(&entry.path).is_dir() {
-                        let path = PathBuf::from(&entry.path);
-                        self.navigate_to(path)?;
-                    }
-                }
-            }
+            (KeyCode::Enter, KeyModifiers::NONE) => self.open_selected()?,
             _ => {}
         }
         Ok(())
+    }
+
+    /// Enter the folder under the cursor (files don't open yet)
+    pub fn open_selected(&mut self) -> Result<()> {
+        if let Some(entry) = self.selected_entry() {
+            if entry.file_type.is_dir() || Path::new(&entry.path).is_dir() {
+                let path = PathBuf::from(&entry.path);
+                self.navigate_to(path)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Index of the entry drawn at screen row `y` of a file list drawn in
+    /// `list_area` (the first row is the column header)
+    pub fn row_at(&self, list_area: Rect, y: u16) -> Option<usize> {
+        if self.files.is_empty() || y <= list_area.y || y >= list_area.bottom() {
+            return None;
+        }
+        let index = self.table_state.offset() + (y - list_area.y - 1) as usize;
+        (index < self.files.len()).then_some(index)
+    }
+
+    /// Put the cursor on entry `index`
+    pub fn select_index(&mut self, index: usize) {
+        self.selected_index = index.min(self.files.len().saturating_sub(1));
     }
 
     /// Mark or unmark the entry under the cursor, then move by `delta` rows
@@ -148,7 +167,7 @@ impl TabPage {
     }
 
     /// Move the selection by `delta` rows, clamped to the list
-    fn move_selection(&mut self, delta: isize) {
+    pub fn move_selection(&mut self, delta: isize) {
         if self.files.is_empty() {
             self.selected_index = 0;
             return;
@@ -740,5 +759,23 @@ mod tests {
         assert_eq!(tab.selected_index, 0);
         tab.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)).unwrap();
         assert_eq!(tab.selected_index, 0);
+    }
+
+    #[test]
+    fn test_row_at_skips_header_and_follows_scroll() {
+        let dir = temp_tree();
+        let mut tab = TabPage::new(dir.path().to_path_buf());
+        let list = Rect::new(5, 10, 40, 4);
+        assert_eq!(tab.row_at(list, 10), None); // header
+        assert_eq!(tab.row_at(list, 11), Some(0));
+        assert_eq!(tab.row_at(list, 13), Some(2));
+        assert_eq!(tab.row_at(list, 14), None); // below the list
+        *tab.table_state.offset_mut() = 1;
+        assert_eq!(tab.row_at(list, 11), Some(1));
+        // Rows past the last of the 4 entries
+        assert_eq!(tab.row_at(Rect::new(5, 10, 40, 40), 13), Some(3));
+        assert_eq!(tab.row_at(Rect::new(5, 10, 40, 40), 14), None);
+        tab.select_index(99);
+        assert_eq!(tab.selected_index, tab.files.len() - 1);
     }
 }

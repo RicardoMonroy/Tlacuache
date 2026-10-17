@@ -1,6 +1,6 @@
 use anyhow::Result;
 use crossterm::event::{KeyEvent, MouseEvent};
-use ratatui::layout::Rect;
+use ratatui::layout::{Position, Rect};
 use std::path::PathBuf;
 use tokio::sync::mpsc;
 use tracing::debug;
@@ -15,7 +15,7 @@ use tlacuache_tui_core::{
 
 use crate::event_handler::AppEvent;
 use crate::keys;
-use crate::layout::FocusArea;
+use crate::layout::{calculate_layout, panel_areas, panel_render_options, tab_at, FocusArea, LayoutResult};
 use crate::ui::help::HelpView;
 use crate::ui::dialogs::{ConfirmAction, Dialog, DialogOutcome, InputPurpose, TextInput};
 use crate::ui::ops_panel::{self, OpsEvent, OpsPanel};
@@ -27,6 +27,11 @@ use crate::ui::tab_page::{PathBarResult, TabPage};
 pub const SIDEBAR_MIN_WIDTH: u16 = 12;
 /// Columns added or removed per resize key press
 const SIDEBAR_STEP: u16 = 2;
+
+/// Rows moved per mouse wheel step
+const WHEEL_STEP: isize = 3;
+/// Longest gap between the clicks of a double click
+const DOUBLE_CLICK_TIME: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// Default time a status message stays visible
 const STATUS_DURATION: std::time::Duration = std::time::Duration::from_secs(3);
@@ -81,6 +86,13 @@ pub struct App {
     pending_conflict: Option<ConflictInfo>,
     /// Quit once the running operation has stopped
     quit_after_ops: bool,
+    /// Area of the help or dialog drawn last; the mouse is ignored outside it
+    pub modal_area: Option<Rect>,
+    /// While dragging the sidebar border: column of the grab point
+    /// relative to the border
+    sidebar_drag: Option<i32>,
+    /// Last click on a file list (time, panel, entry), to detect double clicks
+    last_click: Option<(std::time::Instant, usize, usize)>,
 }
 
 impl App {
@@ -140,6 +152,9 @@ impl App {
             ops: OpsPanel::new(),
             pending_conflict: None,
             quit_after_ops: false,
+            modal_area: None,
+            sidebar_drag: None,
+            last_click: None,
         })
     }
 
@@ -243,12 +258,21 @@ impl App {
 
     /// Change the sidebar width by `delta` columns, showing it if hidden
     pub fn resize_sidebar(&mut self, delta: i32) {
-        // Size is unknown until the first resize event
-        let max = if self.size.width == 0 { u16::MAX } else { (self.size.width / 2).max(SIDEBAR_MIN_WIDTH) };
         // Start from the width actually drawn, which the layout may have limited
-        let current = self.sidebar_width.min(max);
-        self.sidebar_width = (current as i32 + delta).clamp(SIDEBAR_MIN_WIDTH as i32, max as i32) as u16;
+        let current = self.sidebar_width.min(self.max_sidebar_width());
+        self.set_sidebar_width(current as i32 + delta);
+    }
+
+    /// Set the sidebar width, between `SIDEBAR_MIN_WIDTH` and half the screen, showing it if hidden
+    pub fn set_sidebar_width(&mut self, width: i32) {
+        self.sidebar_width = width.clamp(SIDEBAR_MIN_WIDTH as i32, self.max_sidebar_width() as i32) as u16;
         self.sidebar_visible = true;
+    }
+
+    /// Widest sidebar for the current screen
+    fn max_sidebar_width(&self) -> u16 {
+        // Size is unknown until the first resize event
+        if self.size.width == 0 { u16::MAX } else { (self.size.width / 2).max(SIDEBAR_MIN_WIDTH) }
     }
 
     /// Toggle terminal visibility in the active panel
@@ -624,11 +648,130 @@ impl App {
         Ok(())
     }
 
-    /// Handle mouse event
+    /// Handle a mouse event: click focuses and selects, double click opens,
+    /// the wheel scrolls and the sidebar border can be dragged
     pub fn handle_mouse_event(&mut self, mouse: MouseEvent) -> Result<()> {
+        use crossterm::event::{MouseButton, MouseEventKind};
         debug!("Mouse event: {:?}", mouse);
-        // TODO: Implement mouse handling
+        let (x, y) = (mouse.column, mouse.row);
+
+        // With a modal open only the wheel inside the help does something
+        if self.dialog.is_some() || self.help.is_some() {
+            self.sidebar_drag = None;
+            let inside = self.modal_area.is_some_and(|a| a.contains(Position::new(x, y)));
+            if let (true, Some(help)) = (inside, self.help.as_mut()) {
+                match mouse.kind {
+                    MouseEventKind::ScrollUp => help.scroll_by(-WHEEL_STEP),
+                    MouseEventKind::ScrollDown => help.scroll_by(WHEEL_STEP),
+                    _ => {}
+                }
+            }
+            return Ok(());
+        }
+
+        let layout = calculate_layout(self, self.size);
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => self.handle_click(&layout, x, y),
+            MouseEventKind::Drag(MouseButton::Left) => {
+                // Put the border under the pointer (keeping where it was grabbed)
+                if let Some(grab) = self.sidebar_drag {
+                    self.set_sidebar_width(x as i32 + grab + 1 - layout.main_area.x as i32);
+                }
+            }
+            MouseEventKind::Up(MouseButton::Left) => self.sidebar_drag = None,
+            MouseEventKind::ScrollUp => self.handle_wheel(&layout, x, y, -WHEEL_STEP),
+            MouseEventKind::ScrollDown => self.handle_wheel(&layout, x, y, WHEEL_STEP),
+            _ => {}
+        }
         Ok(())
+    }
+
+    /// Panel (0 = left, 1 = right) drawn at (`x`, `y`), with its area
+    fn panel_at(&self, layout: &LayoutResult, x: u16, y: u16) -> Option<(usize, Rect)> {
+        let position = Position::new(x, y);
+        if layout.left_panel.contains(position) {
+            return Some((0, layout.left_panel));
+        }
+        layout.right_panel.filter(|r| r.contains(position)).map(|r| (1, r))
+    }
+
+    /// Mutable panel by index
+    fn panel_mut(&mut self, index: usize) -> Option<&mut Panel> {
+        if index == 0 { Some(&mut self.left_panel) } else { self.right_panel.as_mut() }
+    }
+
+    /// Stop editing the path bar, if it was being edited
+    fn leave_path_bar(&mut self) {
+        if self.focus == FocusArea::PathBar {
+            self.active_panel_mut().active_tab_mut().path_input = None;
+            self.focus = self.active_panel_focus();
+        }
+    }
+
+    fn handle_click(&mut self, layout: &LayoutResult, x: u16, y: u16) {
+        let position = Position::new(x, y);
+
+        if let Some(sidebar) = layout.sidebar {
+            // The sidebar's right border, or the panel border next to it, starts a resize
+            let border = sidebar.right() - 1;
+            if (x == border || x == border + 1) && y >= sidebar.y && y < sidebar.bottom() {
+                self.sidebar_drag = Some(border as i32 - x as i32);
+                return;
+            }
+            if sidebar.contains(position) {
+                self.leave_path_bar();
+                self.focus = FocusArea::Sidebar;
+                if let Some(path) = self.sidebar.click(sidebar, x, y) {
+                    if let Err(e) = self.navigate_to(path) {
+                        self.set_status(e.to_string());
+                    }
+                }
+                return;
+            }
+        }
+
+        let Some((index, area)) = self.panel_at(layout, x, y) else { return };
+        self.leave_path_bar();
+        self.focus_panel(index);
+        let opts = panel_render_options(self, index);
+        let Some(panel) = self.panel_mut(index) else { return };
+        let areas = panel_areas(panel, area, opts);
+
+        if areas.tab_bar.contains(position) {
+            if let Some(tab) = tab_at(panel.tabs.iter().map(|t| t.title.as_str()), x - areas.tab_bar.x) {
+                panel.active_tab_index = tab;
+            }
+            return;
+        }
+
+        if areas.list.contains(position) {
+            let tab = panel.active_tab_mut();
+            let Some(row) = tab.row_at(areas.list, y) else { return };
+            tab.select_index(row);
+            let now = std::time::Instant::now();
+            let double = self
+                .last_click
+                .is_some_and(|(at, p, r)| (p, r) == (index, row) && now.duration_since(at) <= DOUBLE_CLICK_TIME);
+            if double {
+                self.last_click = None;
+                if let Err(e) = self.active_panel_mut().active_tab_mut().open_selected() {
+                    self.set_status(e.to_string());
+                }
+            } else {
+                self.last_click = Some((now, index, row));
+            }
+        }
+    }
+
+    /// Wheel over the sidebar or a panel moves its cursor without changing focus
+    fn handle_wheel(&mut self, layout: &LayoutResult, x: u16, y: u16, delta: isize) {
+        if layout.sidebar.is_some_and(|s| s.contains(Position::new(x, y))) {
+            self.sidebar.move_selection(delta);
+        } else if let Some((index, _)) = self.panel_at(layout, x, y) {
+            if let Some(panel) = self.panel_mut(index) {
+                panel.active_tab_mut().move_selection(delta);
+            }
+        }
     }
 
     /// Set view mode for active panel
@@ -701,6 +844,8 @@ impl App {
     /// Render the application
     pub fn render(&mut self, frame: &mut ratatui::Frame) {
         use crate::layout::render_layout;
+        // Mouse coordinates are mapped with the size actually drawn
+        self.size = frame.area();
         render_layout(self, frame);
     }
 }
@@ -855,6 +1000,8 @@ mod tests {
     fn app_with(keys: &[(&str, &str)]) -> (App, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::create_dir(dir.path().join("sub/carpeta")).unwrap();
+        std::fs::write(dir.path().join("sub/nota.txt"), "").unwrap();
         std::fs::write(dir.path().join("a b.txt"), "").unwrap();
         let keys = KeysConfig {
             bindings: keys.iter().map(|(a, k)| (a.to_string(), KeySpec::One(k.to_string()))).collect(),
@@ -868,6 +1015,24 @@ mod tests {
 
     fn press(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
         app.handle_key_event(KeyEvent::new(code, modifiers)).unwrap();
+    }
+
+    /// Draw on a 100×30 screen: sidebar columns 0..22, left panel 22..61
+    /// (first file row y = 4), right panel 61..100
+    fn draw(app: &mut App) {
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|frame| app.render(frame)).unwrap();
+    }
+
+    fn mouse(app: &mut App, kind: crossterm::event::MouseEventKind, column: u16, row: u16) {
+        let event = MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE };
+        app.handle_mouse_event(event).unwrap();
+    }
+
+    fn click(app: &mut App, column: u16, row: u16) {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        mouse(app, MouseEventKind::Down(MouseButton::Left), column, row);
+        mouse(app, MouseEventKind::Up(MouseButton::Left), column, row);
     }
 
     fn filter(app: &App) -> &str {
@@ -953,5 +1118,116 @@ mod tests {
         // Global actions still work
         press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
         assert_eq!(app.focus, FocusArea::LeftPanel);
+    }
+
+    #[test]
+    fn click_focuses_panel_selects_row_and_double_click_opens() {
+        let (mut app, dir) = app_with(&[]);
+        draw(&mut app);
+        click(&mut app, 70, 5);
+        assert_eq!(app.focus, FocusArea::RightPanel);
+        assert_eq!(app.active_panel().active_tab().selected_index, 1);
+
+        // Single clicks on different rows don't open anything
+        click(&mut app, 30, 5);
+        click(&mut app, 30, 4);
+        assert_eq!(app.focus, FocusArea::LeftPanel);
+        assert_eq!(app.active_panel().active_tab().selected_index, 0);
+        assert_eq!(app.active_panel().active_tab().current_path, dir.path().join("sub"));
+        // Second click on the same row: open the folder
+        click(&mut app, 30, 4);
+        assert_eq!(app.active_panel().active_tab().current_path, dir.path().join("sub/carpeta"));
+        // Clicks on the header row or below the entries do nothing
+        app.go_back().unwrap();
+        draw(&mut app);
+        click(&mut app, 30, 3);
+        click(&mut app, 30, 12);
+        assert_eq!(app.active_panel().active_tab().current_path, dir.path().join("sub"));
+    }
+
+    #[test]
+    fn click_on_tab_strip_activates_tab() {
+        let (mut app, _dir) = app_with(&[]);
+        press(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
+        draw(&mut app);
+        assert_eq!(app.left_panel.active_tab_index, 1);
+        // " sub " at columns 23..28, divider at 28, second tab from 29
+        click(&mut app, 24, 2);
+        assert_eq!(app.left_panel.active_tab_index, 0);
+        click(&mut app, 28, 2);
+        assert_eq!(app.left_panel.active_tab_index, 0);
+        click(&mut app, 30, 2);
+        assert_eq!(app.left_panel.active_tab_index, 1);
+    }
+
+    #[test]
+    fn wheel_moves_cursor_without_changing_focus() {
+        use crossterm::event::MouseEventKind;
+        let (mut app, _dir) = app_with(&[]);
+        draw(&mut app);
+        mouse(&mut app, MouseEventKind::ScrollDown, 70, 10);
+        assert_eq!(app.focus, FocusArea::LeftPanel);
+        assert_eq!(app.right_panel.as_ref().unwrap().active_tab().selected_index, 1);
+        mouse(&mut app, MouseEventKind::ScrollUp, 70, 10);
+        assert_eq!(app.right_panel.as_ref().unwrap().active_tab().selected_index, 0);
+    }
+
+    #[test]
+    fn dragging_sidebar_border_resizes_within_limits() {
+        use crossterm::event::{MouseButton, MouseEventKind};
+        let (mut app, _dir) = app_with(&[]);
+        draw(&mut app);
+        // Border at column 21
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 21, 10);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 30, 10);
+        assert_eq!(app.sidebar_width, 31);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 90, 10);
+        assert_eq!(app.sidebar_width, 50);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 2, 10);
+        assert_eq!(app.sidebar_width, SIDEBAR_MIN_WIDTH);
+        mouse(&mut app, MouseEventKind::Up(MouseButton::Left), 2, 10);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 40, 10);
+        assert_eq!(app.sidebar_width, SIDEBAR_MIN_WIDTH);
+        assert_eq!(app.focus, FocusArea::LeftPanel);
+
+        // Grabbing the panel border next to it keeps the grab offset
+        draw(&mut app);
+        mouse(&mut app, MouseEventKind::Down(MouseButton::Left), 12, 10);
+        mouse(&mut app, MouseEventKind::Drag(MouseButton::Left), 20, 10);
+        assert_eq!(app.sidebar_width, 20);
+    }
+
+    #[test]
+    fn click_on_sidebar_focuses_it_and_opens_place() {
+        let (mut app, _dir) = app_with(&[]);
+        press(&mut app, KeyCode::Char('l'), KeyModifiers::CONTROL);
+        draw(&mut app);
+        let first = app.sidebar.selected_entry().unwrap().path.clone();
+        click(&mut app, 5, 2);
+        assert_eq!(app.focus, FocusArea::Sidebar);
+        // The path bar edit was abandoned
+        assert!(app.active_panel().active_tab().path_input.is_none());
+        assert_eq!(app.active_panel().active_tab().current_path, first);
+    }
+
+    #[test]
+    fn mouse_outside_modal_is_ignored() {
+        use crossterm::event::MouseEventKind;
+        let (mut app, _dir) = app_with(&[]);
+        press(&mut app, KeyCode::F(1), KeyModifiers::NONE);
+        draw(&mut app);
+        let modal = app.modal_area.unwrap();
+        // Bottom-right corner of the right panel lies outside the help
+        assert!(!modal.contains(Position::new(98, 28)));
+        click(&mut app, 98, 4);
+        click(&mut app, 30, 5);
+        mouse(&mut app, MouseEventKind::ScrollDown, 98, 28);
+        assert_eq!(app.focus, FocusArea::LeftPanel);
+        assert_eq!(app.right_panel.as_ref().unwrap().active_tab().selected_index, 0);
+        assert!(app.help.is_some());
+
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        draw(&mut app);
+        assert!(app.modal_area.is_none());
     }
 }

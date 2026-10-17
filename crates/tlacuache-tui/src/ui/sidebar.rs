@@ -292,6 +292,52 @@ impl Sidebar {
         Ok(None)
     }
 
+    /// Click at (`x`, `y`) on a sidebar drawn in `area`. On the title
+    /// (top border) the left half goes to the previous section and the right
+    /// half to the next; on an entry it selects it and returns its path.
+    pub fn click(&mut self, area: Rect, x: u16, y: u16) -> Option<PathBuf> {
+        if y == area.y {
+            let title_width = Line::from(vec![Span::raw(" ‹"), Span::raw(self.section_title()), Span::raw("› ")]).width() as u16;
+            // The block draws its title right after the corner
+            if x < area.x + 1 + title_width / 2 {
+                self.previous_section();
+            } else {
+                self.next_section();
+            }
+            return None;
+        }
+        let index = self.entry_at(area, y)?;
+        self.selected_index = index;
+        self.list_state.select(Some(index));
+        self.selected_entry().map(|e| e.path.clone())
+    }
+
+    /// Entry drawn at screen row `y` of a sidebar drawn in `area`
+    pub fn entry_at(&self, area: Rect, y: u16) -> Option<usize> {
+        let inner = Block::default().borders(Borders::ALL).inner(area);
+        if y < inner.y || y >= inner.bottom() {
+            return None;
+        }
+        let index = self.list_state.offset() + (y - inner.y) as usize;
+        (index < self.current_entries_count()).then_some(index)
+    }
+
+    /// Move the selection by `delta` entries (mouse wheel)
+    pub fn move_selection(&mut self, delta: isize) {
+        let max = self.current_entries_count().saturating_sub(1);
+        self.selected_index = self.selected_index.saturating_add_signed(delta).min(max);
+        self.list_state.select(Some(self.selected_index));
+    }
+
+    /// Title of the current section
+    fn section_title(&self) -> &'static str {
+        match self.current_section {
+            SidebarSection::Places => " Lugares ",
+            SidebarSection::Devices => " Unidades ",
+            SidebarSection::Favorites => " Favoritos ",
+        }
+    }
+
     /// Switch to previous section
     fn previous_section(&mut self) {
         self.current_section = match self.current_section {
@@ -350,11 +396,7 @@ impl Sidebar {
             ListItem::new(line)
         }).collect();
         
-        let title = match self.current_section {
-            SidebarSection::Places => " Lugares ",
-            SidebarSection::Devices => " Unidades ",
-            SidebarSection::Favorites => " Favoritos ",
-        };
+        let title = self.section_title();
         
         let border_style = if focused {
             Style::default().fg(Color::Cyan)
@@ -416,5 +458,37 @@ pub enum SidebarEntryType {
 impl Default for Sidebar {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn click_selects_entries_and_title_switches_sections() {
+        let mut sidebar = Sidebar::new();
+        sidebar.places = ["uno", "dos", "tres"]
+            .iter()
+            .map(|n| SidebarEntry { name: n.to_string(), path: PathBuf::from(format!("/{}", n)), icon: "", entry_type: SidebarEntryType::Place })
+            .collect();
+        let area = Rect::new(0, 1, 20, 10);
+        // Border rows and rows past the entries
+        assert_eq!(sidebar.entry_at(area, 1), None);
+        assert_eq!(sidebar.entry_at(area, 2), Some(0));
+        assert_eq!(sidebar.entry_at(area, 5), None);
+        assert_eq!(sidebar.click(area, 5, 4), Some(PathBuf::from("/tres")));
+        assert_eq!(sidebar.selected_index, 2);
+        sidebar.move_selection(-5);
+        assert_eq!(sidebar.selected_index, 0);
+        sidebar.move_selection(5);
+        assert_eq!(sidebar.selected_index, 2);
+
+        // Title: right half → next section, left half → previous
+        assert_eq!(sidebar.click(area, 12, 1), None);
+        assert_eq!(sidebar.current_section, SidebarSection::Devices);
+        assert_eq!(sidebar.selected_index, 0);
+        sidebar.click(area, 2, 1);
+        assert_eq!(sidebar.current_section, SidebarSection::Places);
     }
 }

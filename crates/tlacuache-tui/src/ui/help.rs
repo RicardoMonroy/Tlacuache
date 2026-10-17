@@ -14,7 +14,7 @@ use tlacuache_tui_core::keymap::{Action, KeyMap};
 const GROUPS: [&str; 7] = ["Navegación", "Selección", "Archivos", "Pestañas", "Foco", "Paneles y vistas", "General"];
 
 /// Keys that aren't in the keymap
-const FIXED: [(&str, &[(&str, &str)]); 2] = [
+const FIXED: [(&str, &[(&str, &str)]); 3] = [
     (
         "En la lista",
         &[
@@ -34,6 +34,16 @@ const FIXED: [(&str, &[(&str, &str)]); 2] = [
             ("← / →", "Lugares / Dispositivos / Favoritos"),
             ("Enter", "Abrir en el panel activo"),
             ("Esc", "Volver al panel"),
+        ],
+    ),
+    (
+        "Con el mouse",
+        &[
+            ("clic", "Enfocar y seleccionar"),
+            ("doble clic", "Abrir carpeta"),
+            ("rueda", "Mover el cursor"),
+            ("clic en lateral", "Abrir en el panel activo"),
+            ("arrastrar borde", "Ancho de la barra lateral"),
         ],
     ),
 ];
@@ -88,7 +98,14 @@ impl HelpView {
         true
     }
 
-    pub fn render(&mut self, frame: &mut Frame, screen: Rect) {
+    /// Scroll by `delta` rows (mouse wheel)
+    pub fn scroll_by(&mut self, delta: isize) {
+        let max = self.rows.len().saturating_sub(self.page);
+        self.scroll = self.scroll.saturating_add_signed(delta).min(max);
+    }
+
+    /// Draw the help centered on `screen`; returns the area it covers
+    pub fn render(&mut self, frame: &mut Frame, screen: Rect) -> Rect {
         let key_width = self.rows.iter().filter_map(|(k, _)| k.as_ref()).map(|k| k.chars().count()).max().unwrap_or(0);
         let desc_width = self.rows.iter().map(|(_, d)| d.chars().count()).max().unwrap_or(0);
         let width = ((key_width + desc_width + 7) as u16).min(screen.width.saturating_sub(2));
@@ -127,6 +144,7 @@ impl HelpView {
             .title_bottom(Line::from(Span::styled(footer, Style::default().fg(Color::DarkGray))));
         frame.render_widget(Clear, area);
         frame.render_widget(Paragraph::new(lines).block(block), area);
+        area
     }
 }
 
@@ -165,5 +183,9 @@ mod tests {
         help.handle_key(KeyEvent::from(KeyCode::Down));
         assert_eq!(help.scroll, help.rows.len() - 10);
         assert!(!help.handle_key(KeyEvent::from(KeyCode::Esc)));
+        help.scroll_by(-3);
+        assert_eq!(help.scroll, help.rows.len() - 13);
+        help.scroll_by(100);
+        assert_eq!(help.scroll, help.rows.len() - 10);
     }
 }

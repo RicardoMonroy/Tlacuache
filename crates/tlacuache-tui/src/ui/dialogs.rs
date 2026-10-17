@@ -191,7 +191,8 @@ impl Dialog {
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, screen: Rect) {
+    /// Draw the dialog centered on `screen`; returns the area it covers
+    pub fn render(&self, frame: &mut Frame, screen: Rect) -> Rect {
         let key = Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD);
         let dim = Style::default().fg(Color::DarkGray);
 
@@ -293,6 +294,7 @@ impl Dialog {
             Paragraph::new(lines).block(block).wrap(Wrap { trim: false }).alignment(Alignment::Left),
             area,
         );
+        area
     }
 }
 
