@@ -116,6 +116,8 @@ pub struct PanelRenderOptions {
     pub focused: bool,
     /// Path bar is being edited in this panel
     pub editing_path: bool,
+    /// Embedded terminal has keyboard focus
+    pub terminal_focused: bool,
     /// Preview area visible
     pub preview_visible: bool,
     /// Where the preview goes
@@ -133,6 +135,7 @@ pub fn panel_render_options(app: &App, index: usize) -> PanelRenderOptions {
     PanelRenderOptions {
         focused: active && matches!(app.focus, FocusArea::LeftPanel | FocusArea::RightPanel | FocusArea::PathBar),
         editing_path: active && app.focus == FocusArea::PathBar,
+        terminal_focused: active && app.focus == FocusArea::Terminal && app.dialog.is_none() && app.help.is_none(),
         preview_visible: app.preview_visible,
         preview_position: app.preview_position,
         max_text_bytes: app.config.preview.max_text_bytes,
@@ -162,7 +165,7 @@ pub fn panel_areas(panel: &Panel, area: Rect, opts: PanelRenderOptions) -> Panel
 
     // Vertical split: tabs | body | terminal
     let terminal_height = if panel.terminal_visible {
-        ((inner.height as f32 * panel.terminal_height_ratio) as u16).clamp(3, inner.height / 2)
+        ((inner.height as f32 * panel.terminal_height_ratio) as u16).max(3).min(inner.height / 2)
     } else {
         0
     };
@@ -333,13 +336,23 @@ pub fn render_panel(frame: &mut Frame, panel: &mut Panel, area: Rect, opts: Pane
     }
 
     if areas.terminal.height > 0 {
+        let title_style = if opts.terminal_focused {
+            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+        } else {
+            separator
+        };
         let block = Block::default()
             .borders(Borders::TOP)
             .border_style(separator)
-            .title(Span::styled(" Terminal ", separator));
+            .title(Span::styled(" Terminal ", title_style));
         let inner = block.inner(areas.terminal);
         frame.render_widget(block, areas.terminal);
-        tab.render_terminal(frame, inner);
+        if let Some(terminal) = panel.terminal.as_mut() {
+            match terminal.resize(inner.height, inner.width) {
+                Ok(()) => terminal.render(frame, inner, opts.terminal_focused),
+                Err(_) => frame.render_widget(Paragraph::new("No se pudo ajustar la terminal"), inner),
+            }
+        }
     }
 }
 

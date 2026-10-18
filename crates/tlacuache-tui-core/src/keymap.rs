@@ -43,6 +43,7 @@ pub enum Action {
     // Panels and views
     ToggleDualPane,
     ToggleTerminal,
+    LeaveTerminal,
     ToggleSidebar,
     SidebarNarrower,
     SidebarWider,
@@ -74,7 +75,7 @@ impl Action {
             MarkDown, MarkUp, SelectAll,
             CopyToPanel, MoveToPanel, Rename, NewDirectory, NewFile, Trash, Delete,
             NewTab, CloseTab, NextTab, PrevTab,
-            ToggleDualPane, ToggleTerminal, ToggleSidebar, SidebarNarrower, SidebarWider,
+            ToggleDualPane, ToggleTerminal, LeaveTerminal, ToggleSidebar, SidebarNarrower, SidebarWider,
             TogglePreview, ToggleHidden,
             ViewColumns, ViewList, ViewIcons,
             SwitchPanel, FocusLeftPanel, FocusRightPanel, FocusSidebar, FocusPathBar,
@@ -105,6 +106,7 @@ impl Action {
             PrevTab => "prev_tab",
             ToggleDualPane => "toggle_dual_pane",
             ToggleTerminal => "toggle_terminal",
+            LeaveTerminal => "leave_terminal",
             ToggleSidebar => "toggle_sidebar",
             SidebarNarrower => "sidebar_narrower",
             SidebarWider => "sidebar_wider",
@@ -150,6 +152,7 @@ impl Action {
             PrevTab => vec![Key::ctrl(KeyName::PageUp)],
             ToggleDualPane => vec![k(KeyName::F(3))],
             ToggleTerminal => vec![k(KeyName::F(4))],
+            LeaveTerminal => vec![Key::new(KeyName::Tab, true, false, true)],
             ToggleSidebar => vec![k(KeyName::F(9))],
             SidebarNarrower => vec![Key::new(KeyName::Left, false, true, true)],
             SidebarWider => vec![Key::new(KeyName::Right, false, true, true)],
@@ -192,6 +195,7 @@ impl Action {
             PrevTab => "Pestaña anterior",
             ToggleDualPane => "Uno / dos paneles",
             ToggleTerminal => "Mostrar / ocultar terminal",
+            LeaveTerminal => "Salir de la terminal",
             ToggleSidebar => "Mostrar / ocultar barra lateral",
             SidebarNarrower => "Barra lateral más angosta",
             SidebarWider => "Barra lateral más ancha",
@@ -220,7 +224,7 @@ impl Action {
             CopyToPanel | MoveToPanel | Rename | NewDirectory | NewFile | Trash | Delete => "Archivos",
             NewTab | CloseTab | NextTab | PrevTab => "Pestañas",
             SwitchPanel | FocusLeftPanel | FocusRightPanel | FocusSidebar => "Foco",
-            ToggleDualPane | ToggleTerminal | ToggleSidebar | SidebarNarrower | SidebarWider | TogglePreview
+            ToggleDualPane | ToggleTerminal | LeaveTerminal | ToggleSidebar | SidebarNarrower | SidebarWider | TogglePreview
             | ToggleHidden | ViewColumns | ViewList | ViewIcons => "Paneles y vistas",
             Refresh | Help | Quit => "General",
         }
@@ -608,6 +612,9 @@ mod tests {
         assert_eq!(action("Shift+↓"), Some(Action::MarkDown));
         assert_eq!(action("Ctrl+Q"), Some(Action::Quit));
         assert_eq!(action("F1"), Some(Action::Help));
+        assert_eq!(action("Ctrl+Shift+Tab"), Some(Action::LeaveTerminal));
+        assert_eq!(Action::LeaveTerminal.description(), "Salir de la terminal");
+        assert_eq!(Action::LeaveTerminal.group(), Action::ToggleTerminal.group());
         assert_eq!(action("Alt+Shift+→"), Some(Action::SidebarWider));
     }
 

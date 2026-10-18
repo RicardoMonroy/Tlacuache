@@ -22,6 +22,7 @@ use crate::ui::ops_panel::{self, OpsEvent, OpsPanel};
 use crate::ui::sidebar::Sidebar;
 use crate::ui::tab_page::count_label;
 use crate::ui::tab_page::{PathBarResult, TabPage};
+use crate::ui::terminal::EmbeddedTerminal;
 
 /// Narrowest sidebar, in columns
 pub const SIDEBAR_MIN_WIDTH: u16 = 12;
@@ -277,8 +278,30 @@ impl App {
 
     /// Toggle terminal visibility in the active panel
     pub fn toggle_terminal(&mut self) {
-        let panel = self.active_panel_mut();
-        panel.terminal_visible = !panel.terminal_visible;
+        if self.active_panel().terminal_visible && self.focus == FocusArea::Terminal {
+            self.active_panel_mut().terminal_visible = false;
+            self.focus = self.active_panel_focus();
+            return;
+        }
+        if self.active_panel().terminal.is_none() {
+            let cwd = self.active_panel().active_tab().current_path.clone();
+            // Calculate the same content area used by the renderer before launching the shell.
+            self.active_panel_mut().terminal_visible = true;
+            let layout = calculate_layout(self, self.size);
+            let area = if self.active_panel_index == 0 { layout.left_panel } else { layout.right_panel.unwrap_or_default() };
+            let opts = panel_render_options(self, self.active_panel_index);
+            let area = panel_areas(self.active_panel(), area, opts).terminal;
+            match EmbeddedTerminal::spawn(&cwd, &self.config.terminal.shell, area.height.saturating_sub(1), area.width) {
+                Ok(terminal) => self.active_panel_mut().terminal = Some(terminal),
+                Err(e) => {
+                    self.active_panel_mut().terminal_visible = false;
+                    self.set_status(format!("No se pudo abrir la terminal: {e}"));
+                    return;
+                }
+            }
+        }
+        self.active_panel_mut().terminal_visible = true;
+        self.focus = FocusArea::Terminal;
     }
 
     /// Toggle preview visibility
@@ -325,6 +348,24 @@ impl App {
         }
 
         let action = keys::key_from_event(&key).and_then(|k| self.keymap.action_for(&k));
+        if self.focus == FocusArea::Terminal {
+            if let Some(action @ (Action::ToggleTerminal | Action::LeaveTerminal | Action::FocusLeftPanel
+                | Action::FocusRightPanel | Action::FocusSidebar)) = action {
+                if let Some(terminal) = self.active_panel_mut().terminal.as_mut() {
+                    terminal.scroll_to_bottom();
+                }
+                if let Err(e) = self.run_action(action) {
+                    self.set_status(e.to_string());
+                }
+            } else if let Some(terminal) = self.active_panel_mut().terminal.as_mut() {
+                if key.modifiers == KeyModifiers::SHIFT && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+                    terminal.scroll(key.code == KeyCode::PageUp);
+                } else if let Err(e) = terminal.send_key(key) {
+                    self.set_status(format!("Error de terminal: {e}"));
+                }
+            }
+            return Ok(());
+        }
         if action == Some(Action::Quit) {
             self.request_quit();
             return Ok(());
@@ -395,6 +436,11 @@ impl App {
             Action::PrevTab => self.active_panel_mut().prev_tab(),
             Action::ToggleDualPane => self.toggle_dual_pane(),
             Action::ToggleTerminal => self.toggle_terminal(),
+            Action::LeaveTerminal => {
+                if self.focus == FocusArea::Terminal {
+                    self.focus = self.active_panel_focus();
+                }
+            }
             Action::ToggleSidebar => self.toggle_sidebar(),
             Action::SidebarNarrower => self.resize_sidebar(-(SIDEBAR_STEP as i32)),
             Action::SidebarWider => self.resize_sidebar(SIDEBAR_STEP as i32),
@@ -425,6 +471,17 @@ impl App {
             Action::Refresh => self.refresh_active_panel()?,
         }
         Ok(())
+    }
+
+    /// Paste belongs only to the focused shell; modals capture input first.
+    pub fn handle_paste(&mut self, text: &str) {
+        if self.focus == FocusArea::Terminal && self.dialog.is_none() && self.help.is_none() {
+            if let Some(terminal) = self.active_panel_mut().terminal.as_mut() {
+                if let Err(e) = terminal.paste(text) {
+                    self.set_status(format!("Error de terminal: {e}"));
+                }
+            }
+        }
     }
 
     /// Quit, asking first if an operation is running
@@ -750,6 +807,11 @@ impl App {
         let Some(panel) = self.panel_mut(index) else { return };
         let areas = panel_areas(panel, area, opts);
 
+        if areas.terminal.contains(position) {
+            self.focus = FocusArea::Terminal;
+            return;
+        }
+
         if areas.tab_bar.contains(position) {
             if let Some(tab) = tab_at(panel.tabs.iter().map(|t| t.title.as_str()), x - areas.tab_bar.x) {
                 panel.active_tab_index = tab;
@@ -849,6 +911,17 @@ impl App {
     pub fn update(&mut self) -> Result<()> {
         self.poll_operations();
         self.update_status();
+        for index in 0..2 {
+            let Some(panel) = self.panel_mut(index) else { continue };
+            if panel.terminal.as_mut().is_some_and(EmbeddedTerminal::has_exited) {
+                panel.terminal = None;
+                panel.terminal_visible = false;
+                if self.active_panel_index == index && self.focus == FocusArea::Terminal {
+                    self.focus = self.active_panel_focus();
+                }
+                self.set_status("La terminal terminó".to_string());
+            }
+        }
         // Update active panel
         self.active_panel_mut().update()?;
         Ok(())
@@ -895,6 +968,8 @@ pub struct Panel {
     pub sort_order: SortOrder,
     /// Whether terminal is visible in this panel
     pub terminal_visible: bool,
+    /// One shell shared by all tabs of this panel
+    pub terminal: Option<EmbeddedTerminal>,
     /// Terminal height ratio
     pub terminal_height_ratio: f32,
 }
@@ -910,6 +985,7 @@ impl Panel {
             sort_by: SortBy::Name,
             sort_order: SortOrder::Ascending,
             terminal_visible: false,
+            terminal: None,
             terminal_height_ratio: 0.3,
         })
     }
@@ -1050,6 +1126,157 @@ mod tests {
 
     fn filter(app: &App) -> &str {
         &app.active_panel().active_tab().filter_query
+    }
+
+    #[test]
+    fn terminal_visibility_and_focus_follow_f4_and_leave_terminal() {
+        let (mut app, dir) = app_with(&[]);
+        app.config.terminal.shell = "/bin/sh".to_string();
+        draw(&mut app);
+        assert!(app.left_panel.terminal.is_none());
+        press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
+        assert!(app.left_panel.terminal_visible);
+        assert!(app.left_panel.terminal.is_some());
+        assert_eq!(app.focus, FocusArea::Terminal);
+        press(&mut app, KeyCode::BackTab, KeyModifiers::CONTROL | KeyModifiers::SHIFT);
+        assert_eq!(app.focus, FocusArea::LeftPanel);
+        assert!(app.left_panel.terminal_visible);
+        press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
+        assert_eq!(app.focus, FocusArea::Terminal);
+        assert!(app.left_panel.terminal_visible);
+        press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
+        assert_eq!(app.focus, FocusArea::LeftPanel);
+        assert!(!app.left_panel.terminal_visible);
+        assert!(app.left_panel.terminal.is_some());
+
+        app.left_panel.terminal.as_mut().unwrap().write(b"KEEP=retained\n").unwrap();
+        app.left_panel.new_tab(false);
+        app.navigate_to(dir.path().join("sub/carpeta")).unwrap();
+        press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
+        app.handle_paste("printf '%s' \"$KEEP\" > retained\n");
+        let marker = dir.path().join("sub/retained");
+        let start = std::time::Instant::now();
+        while std::fs::read_to_string(&marker).ok().as_deref() != Some("retained") {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "Shell persistence timed out");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!dir.path().join("sub/carpeta/retained").exists());
+    }
+
+    #[test]
+    fn terminal_keys_bypass_app_actions_and_mouse_can_restore_focus() {
+        let (mut app, _dir) = app_with(&[]);
+        app.config.terminal.shell = "/bin/sh".to_string();
+        draw(&mut app);
+        press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
+        for (code, modifiers) in [
+            (KeyCode::Tab, KeyModifiers::NONE),
+            (KeyCode::Char('q'), KeyModifiers::CONTROL),
+            (KeyCode::Char('t'), KeyModifiers::CONTROL),
+            (KeyCode::F(1), KeyModifiers::NONE),
+            (KeyCode::F(3), KeyModifiers::NONE),
+            (KeyCode::Char('x'), KeyModifiers::NONE),
+        ] {
+            press(&mut app, code, modifiers);
+        }
+        assert!(!app.should_quit);
+        assert!(app.help.is_none());
+        assert_eq!(app.left_panel.tabs.len(), 1);
+        assert_eq!(app.active_panel_index, 0);
+        assert_eq!(filter(&app), "");
+        assert_eq!(app.focus, FocusArea::Terminal);
+        press(&mut app, KeyCode::Char('r'), KeyModifiers::ALT);
+        assert_eq!(app.focus, FocusArea::RightPanel);
+        press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
+        assert!(app.right_panel.as_ref().unwrap().terminal_visible);
+        assert!(app.left_panel.terminal_visible);
+        assert_eq!(app.focus, FocusArea::Terminal);
+        press(&mut app, KeyCode::Char('d'), KeyModifiers::ALT);
+        assert_eq!(app.focus, FocusArea::Sidebar);
+        let layout = calculate_layout(&app, app.size);
+        let areas = panel_areas(&app.left_panel, layout.left_panel, panel_render_options(&app, 0));
+        click(&mut app, areas.terminal.x + 1, areas.terminal.y + 1);
+        assert_eq!(app.active_panel_index, 0);
+        assert_eq!(app.focus, FocusArea::Terminal);
+        press(&mut app, KeyCode::Char('l'), KeyModifiers::ALT);
+        assert_eq!(app.focus, FocusArea::LeftPanel);
+    }
+
+    #[test]
+    fn terminal_exit_is_discarded_and_f4_restarts_in_current_directory() {
+        let (mut app, dir) = app_with(&[]);
+        app.config.terminal.shell = "/bin/sh".to_string();
+        draw(&mut app);
+        press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
+        app.left_panel.terminal.as_mut().unwrap().write(b"exit\n").unwrap();
+        let start = std::time::Instant::now();
+        while app.left_panel.terminal.is_some() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "Shell exit timed out");
+            app.update().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!app.left_panel.terminal_visible);
+        assert_eq!(app.focus, FocusArea::LeftPanel);
+        assert_eq!(app.status_message.as_deref(), Some("La terminal terminó"));
+        app.navigate_to(dir.path().join("sub/carpeta")).unwrap();
+        press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
+        // A relative redirection verifies the replacement shell's working directory.
+        app.handle_paste("printf restarted > marker\n");
+        let marker = dir.path().join("sub/carpeta/marker");
+        let start = std::time::Instant::now();
+        while !marker.exists() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "Paste timed out");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn terminal_spawn_failure_leaves_the_panel_usable() {
+        let (mut app, dir) = app_with(&[]);
+        app.config.terminal.shell = dir.path().join("missing-shell").to_string_lossy().into_owned();
+        press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
+        assert!(!app.left_panel.terminal_visible);
+        assert!(app.left_panel.terminal.is_none());
+        assert_eq!(app.focus, FocusArea::LeftPanel);
+        assert!(app.status_message.as_ref().unwrap().starts_with("No se pudo abrir la terminal:"));
+    }
+
+    #[test]
+    fn terminal_focus_shortcuts_can_be_remapped() {
+        let (mut app, _dir) = app_with(&[("toggle_terminal", "Ctrl+F4"), ("leave_terminal", "Ctrl+F5")]);
+        app.config.terminal.shell = "/bin/sh".to_string();
+        press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
+        assert!(app.left_panel.terminal.is_none());
+        press(&mut app, KeyCode::F(4), KeyModifiers::CONTROL);
+        assert_eq!(app.focus, FocusArea::Terminal);
+        press(&mut app, KeyCode::F(5), KeyModifiers::CONTROL);
+        assert_eq!(app.focus, FocusArea::LeftPanel);
+        assert!(app.left_panel.terminal_visible);
+    }
+
+    #[test]
+    fn an_inactive_shell_exit_preserves_the_focused_terminal() {
+        let (mut app, _dir) = app_with(&[]);
+        app.config.terminal.shell = "/bin/sh".to_string();
+        press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
+        app.left_panel.terminal.as_mut().unwrap().write(b"exit\n").unwrap();
+        press(&mut app, KeyCode::Char('r'), KeyModifiers::ALT);
+        press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
+        let start = std::time::Instant::now();
+        while app.left_panel.terminal.is_some() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5), "Shell exit timed out");
+            app.update().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(app.active_panel_index, 1);
+        assert_eq!(app.focus, FocusArea::Terminal);
+        assert!(app.right_panel.as_ref().unwrap().terminal.is_some());
+        assert!(app.right_panel.as_ref().unwrap().terminal_visible);
+        // Very small windows must not panic while dividing space for a visible terminal.
+        for (width, height) in [(0, 0), (1, 1), (10, 5)] {
+            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+            terminal.draw(|frame| app.render(frame)).unwrap();
+        }
     }
 
     #[test]

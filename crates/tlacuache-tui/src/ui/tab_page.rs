@@ -609,13 +609,6 @@ impl TabPage {
         };
         frame.render_widget(Paragraph::new(Text::from(lines)), area);
     }
-
-    /// Render terminal in the given area
-    pub fn render_terminal(&mut self, frame: &mut Frame, area: Rect) {
-        let paragraph = Paragraph::new("Terminal no implementada todavía")
-            .style(Style::default().fg(Color::DarkGray));
-        frame.render_widget(paragraph, area);
-    }
 }
 
 /// "1 elemento" / "N elementos"

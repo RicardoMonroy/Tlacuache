@@ -3,10 +3,9 @@ use crossterm::event::{self, Event, KeyEvent, MouseEvent, KeyCode, KeyModifiers}
 use ratatui::layout::Rect;
 use std::sync::Arc;
 use tokio::sync::mpsc;
-use tracing::{debug, trace};
+use tracing::trace;
 
 use crate::app::App;
-use crate::layout::FocusArea;
 
 /// Events that can be sent to the application
 #[derive(Debug, Clone)]
@@ -17,6 +16,8 @@ pub enum AppEvent {
     Key(KeyEvent),
     /// Mouse event
     Mouse(MouseEvent),
+    /// Text pasted into the focused terminal
+    Paste(String),
     /// Tick event for periodic updates
     Tick,
     /// Refresh panel content
@@ -90,8 +91,7 @@ impl EventHandler {
                         trace!("Focus lost");
                     }
                     Event::Paste(data) => {
-                        trace!("Paste event: {:?}", data);
-                        // Handle paste as key events or special paste event
+                        self.event_tx.send(AppEvent::Paste(data))?;
                     }
                 }
             }
@@ -126,6 +126,7 @@ impl EventHandler {
             AppEvent::Mouse(mouse) => {
                 app.handle_mouse_event(mouse)?;
             }
+            AppEvent::Paste(text) => app.handle_paste(&text),
             AppEvent::Tick => {
                 app.update()?;
             }
@@ -158,6 +159,7 @@ pub fn process_event(app: &mut App, event: AppEvent) -> Result<()> {
         AppEvent::Mouse(mouse) => {
             app.handle_mouse_event(mouse)?;
         }
+        AppEvent::Paste(text) => app.handle_paste(&text),
         AppEvent::Tick => {
             app.update()?;
         }
