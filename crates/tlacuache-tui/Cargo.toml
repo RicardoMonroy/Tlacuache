@@ -40,3 +40,4 @@ mime_guess = "2.0"
 pulldown-cmark = "0.13"
 regex = "1.0"
 image = { version = "0.25", features = ["png", "jpeg"] }
+vt100 = "0.16.2"
