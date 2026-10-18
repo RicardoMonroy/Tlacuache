@@ -110,6 +110,7 @@ impl OpsPanel {
                 OpRequest::Copy { .. } => "Copiando",
                 OpRequest::Move { .. } => "Moviendo",
                 OpRequest::Trash { .. } => "A la papelera",
+                OpRequest::Delete { .. } => "Borrando",
             }
         };
         let current = p
@@ -157,6 +158,7 @@ pub fn summarize(request: &OpRequest, report: &OpReport) -> String {
         OpRequest::Copy { .. } => "Copiados",
         OpRequest::Move { .. } => "Movidos",
         OpRequest::Trash { .. } => "Enviados a la papelera",
+        OpRequest::Delete { .. } => "Borrados",
     };
     let mut text = format!("{}: {}", what, count_label(report.done));
     if report.skipped > 0 {

@@ -1,4 +1,4 @@
-//! Executes file operations (copy, move, trash, rename, mkdir) with progress,
+//! Executes file operations (copy, move, trash, delete, rename, mkdir) with progress,
 //! cancellation and interactive conflict resolution.
 //!
 //! Long operations run through [`run`] (synchronous, driven by an
@@ -7,6 +7,7 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
@@ -30,6 +31,8 @@ pub enum OpRequest {
     Move { sources: Vec<PathBuf>, dest_dir: PathBuf },
     /// Send `sources` to the trash
     Trash { sources: Vec<PathBuf> },
+    /// Permanently delete sources without following symlinks
+    Delete { sources: Vec<PathBuf> },
 }
 
 impl OpRequest {
@@ -38,14 +41,16 @@ impl OpRequest {
             OpRequest::Copy { .. } => OperationKind::Copy,
             OpRequest::Move { .. } => OperationKind::Move,
             OpRequest::Trash { .. } => OperationKind::Trash,
+            OpRequest::Delete { .. } => OperationKind::Delete,
         }
     }
 
     pub fn sources(&self) -> &[PathBuf] {
         match self {
-            OpRequest::Copy { sources, .. } | OpRequest::Move { sources, .. } | OpRequest::Trash { sources } => {
-                sources
-            }
+            OpRequest::Copy { sources, .. }
+            | OpRequest::Move { sources, .. }
+            | OpRequest::Trash { sources }
+            | OpRequest::Delete { sources } => sources,
         }
     }
 }
@@ -141,11 +146,30 @@ pub fn spawn(request: OpRequest) -> OpHandle {
 
 /// Run `request` synchronously
 pub fn run(request: &OpRequest, ctx: &mut dyn OpContext) -> OpReport {
+    // Strip trailing separators and "." so metadata does not follow a final directory symlink.
+    let normalized;
+    let request = if let OpRequest::Delete { sources } = request {
+        normalized = OpRequest::Delete {
+            sources: sources.iter().map(|source| source.components().collect()).collect(),
+        };
+        &normalized
+    } else {
+        request
+    };
+    if let OpRequest::Delete { sources } = request {
+        let errors: Vec<_> = sources.iter()
+            .filter_map(|source| validate_delete(source).err().map(|e| format!("{}: {}", source.display(), e)))
+            .collect();
+        if !errors.is_empty() {
+            return OpReport { errors, ..Default::default() };
+        }
+    }
     let mut runner = Runner::new(ctx, request.sources());
     match request {
         OpRequest::Copy { sources, dest_dir } => runner.transfer(sources, dest_dir, false),
         OpRequest::Move { sources, dest_dir } => runner.transfer(sources, dest_dir, true),
         OpRequest::Trash { sources } => runner.trash(sources),
+        OpRequest::Delete { sources } => runner.delete(sources),
     }
     runner.ctx.progress(&runner.progress);
     runner.report
@@ -454,6 +478,78 @@ impl<'a> Runner<'a> {
         Ok(())
     }
 
+    fn delete(&mut self, sources: &[PathBuf]) {
+        for source in sources {
+            if self.check_cancel() {
+                return;
+            }
+            let errors_before = self.report.errors.len();
+            let device = match fs::symlink_metadata(source) {
+                Ok(meta) => meta.dev(),
+                Err(e) => {
+                    self.error(source, e);
+                    continue;
+                }
+            };
+            self.delete_tree(source, device);
+            if self.report.cancelled {
+                return;
+            }
+            if self.report.errors.len() == errors_before {
+                self.report.done += 1;
+            }
+        }
+    }
+
+    fn delete_tree(&mut self, path: &Path, root_device: u64) {
+        if self.check_cancel() {
+            return;
+        }
+        let meta = match fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(e) => return self.error(path, e),
+        };
+        if meta.is_dir() {
+            if let Err(e) = validate_delete_device(root_device, meta.dev()) {
+                return self.error(path, e);
+            }
+            let entries = match fs::read_dir(path) {
+                Ok(entries) => entries,
+                Err(e) => return self.error(path, e),
+            };
+            let errors_before = self.report.errors.len();
+            for entry in entries {
+                match entry {
+                    Ok(entry) => self.delete_tree(&entry.path(), root_device),
+                    Err(e) => self.error(path, e),
+                }
+                if self.report.cancelled {
+                    return;
+                }
+            }
+            if self.check_cancel() || self.report.errors.len() != errors_before {
+                return;
+            }
+            if let Err(e) = fs::remove_dir(path) {
+                self.error(path, e);
+            }
+        } else {
+            self.progress.current_file = Some(path.to_path_buf());
+            let bytes = if meta.is_file() { meta.len() } else { 0 };
+            self.progress.current_file_size = bytes;
+            self.progress.current_file_progress = 0;
+            match fs::remove_file(path) {
+                Ok(()) => {
+                    self.progress.completed_files += 1;
+                    self.progress.completed_bytes += bytes;
+                    self.progress.current_file_progress = bytes;
+                    self.emit(false);
+                }
+                Err(e) => self.error(path, e),
+            }
+        }
+    }
+
     fn trash(&mut self, sources: &[PathBuf]) {
         for source in sources {
             if self.check_cancel() {
@@ -470,6 +566,38 @@ impl<'a> Runner<'a> {
             self.emit(false);
         }
     }
+}
+
+/// Reject protected paths before scanning or deleting any source.
+fn validate_delete(path: &Path) -> Result<(), String> {
+    let home = dirs::home_dir().ok_or_else(|| "no se pudo determinar la carpeta personal".to_string())?;
+    validate_delete_with_home(path, &home)
+}
+
+fn validate_delete_device(root_device: u64, device: u64) -> Result<(), String> {
+    if device != root_device {
+        return Err("está en otro sistema de archivos (punto de montaje)".into());
+    }
+    Ok(())
+}
+
+fn validate_delete_with_home(path: &Path, home: &Path) -> Result<(), String> {
+    if !path.is_absolute() {
+        return Err("el borrado requiere una ruta absoluta no vacía".into());
+    }
+    // Resolve parent aliases, but never resolve the final symlink: only the link is deleted.
+    let resolved = if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        path.parent().and_then(|p| p.canonicalize().ok())
+            .zip(path.file_name()).map(|(parent, name)| parent.join(name))
+    } else {
+        path.canonicalize().ok()
+    }.unwrap_or_else(|| path.to_path_buf());
+    let home: PathBuf = home.components().collect();
+    let resolved_home = home.canonicalize().unwrap_or_else(|_| home.clone());
+    if resolved == Path::new("/") || home.starts_with(path) || resolved_home.starts_with(&resolved) {
+        return Err("no se puede borrar la raíz, la carpeta personal ni sus ancestros".into());
+    }
+    Ok(())
 }
 
 /// Total bytes and file count under `path` (symlinks are not followed)
@@ -697,6 +825,123 @@ mod tests {
         std::os::unix::fs::symlink("a.txt", src.join("enlace")).unwrap();
         fs::create_dir(dir.path().join("dst")).unwrap();
         dir
+    }
+
+    #[test]
+    fn test_delete_files_nested_directory_and_symlink() {
+        let dir = tree();
+        let src = dir.path().join("src");
+        let link = src.join("directory-link");
+        std::os::unix::fs::symlink(src.join("carpeta"), &link).unwrap();
+        let req = OpRequest::Delete { sources: vec![link.clone()] };
+        assert_eq!(req.kind(), OperationKind::Delete);
+        assert_eq!(req.sources(), &[link.clone()]);
+        assert_eq!(run(&req, &mut TestContext::new(ConflictAction::Skip)).done, 1);
+        assert!(fs::symlink_metadata(link).is_err());
+        assert!(src.join("carpeta/sub/c.txt").exists());
+
+        struct ProgressContext(Vec<OperationProgress>);
+        impl OpContext for ProgressContext {
+            fn progress(&mut self, progress: &OperationProgress) { self.0.push(progress.clone()); }
+            fn conflict(&mut self, _: &ConflictInfo) -> ConflictResolution { panic!("delete has no conflicts") }
+            fn cancelled(&self) -> bool { false }
+        }
+        let mut ctx = ProgressContext(Vec::new());
+        let req = OpRequest::Delete { sources: vec![src.join("a.txt"), src.join("carpeta"), src.join("enlace")] };
+        assert_eq!(run(&req, &mut ctx), OpReport { done: 3, ..Default::default() });
+        assert_eq!(fs::read_dir(src).unwrap().count(), 0);
+        let progress = ctx.0.last().unwrap();
+        assert_eq!((progress.total_bytes, progress.total_files), (6, 4));
+        assert_eq!((progress.completed_bytes, progress.completed_files), (6, 4));
+    }
+
+    #[test]
+    fn test_delete_directory_symlink_with_trailing_separator() {
+        let dir = tree();
+        let target = dir.path().join("src/carpeta");
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        let req = OpRequest::Delete { sources: vec![PathBuf::from(format!("{}/", link.display()))] };
+        assert_eq!(run(&req, &mut TestContext::new(ConflictAction::Skip)).done, 1);
+        assert!(fs::symlink_metadata(link).is_err());
+        assert_eq!(fs::read_to_string(target.join("sub/c.txt")).unwrap(), "c");
+    }
+
+    #[test]
+    fn test_delete_protected_paths_with_temporary_home() {
+        let dir = tempfile::tempdir().unwrap();
+        let parent = dir.path().join("users");
+        let home = parent.join("developer");
+        fs::create_dir_all(&home).unwrap();
+        fs::write(home.join("sentinel"), "keep").unwrap();
+        let alias = dir.path().join("alias");
+        std::os::unix::fs::symlink(&parent, &alias).unwrap();
+        // Exercise validation only: no protected path is ever passed to deletion.
+        let protected = [
+            home.clone(), parent.clone(), dir.path().to_path_buf(),
+            alias.join("developer"), home.join("."), home.join(".."),
+        ];
+        for path in protected {
+            assert!(validate_delete_with_home(&path, &home).is_err(), "{:?}", path);
+        }
+        for path in [Path::new("/"), Path::new(""), Path::new("relative")] {
+            assert!(validate_delete_with_home(path, &home).is_err(), "{:?}", path);
+        }
+        assert!(validate_delete_with_home(&home.join("sentinel"), &home).is_ok());
+        assert!(validate_delete_with_home(&dir.path().join("other"), &home).is_ok());
+        assert_eq!(fs::read_to_string(home.join("sentinel")).unwrap(), "keep");
+    }
+
+    #[test]
+    fn test_delete_device_boundary() {
+        assert_eq!(validate_delete_device(42, 42), Ok(()));
+        assert_eq!(
+            validate_delete_device(42, 99),
+            Err("está en otro sistema de archivos (punto de montaje)".into())
+        );
+        assert!(validate_delete_device(99, 42).is_err());
+        // The reference device belongs to each top-level source, not to the whole request.
+        assert_eq!(validate_delete_device(99, 99), Ok(()));
+    }
+
+    #[test]
+    fn test_delete_permission_error_continues() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tree();
+        let parent = dir.path().join("locked");
+        fs::create_dir(&parent).unwrap();
+        let locked = parent.join("file");
+        fs::write(&locked, "keep").unwrap();
+        let permissions = fs::metadata(&parent).unwrap().permissions();
+        fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
+        // Privileged test runners can bypass mode bits.
+        let can_write = fs::write(parent.join("probe"), "").is_ok();
+        let req = OpRequest::Delete { sources: vec![locked.clone(), dir.path().join("src/a.txt")] };
+        let report = run(&req, &mut TestContext::new(ConflictAction::Skip));
+        fs::set_permissions(&parent, permissions).unwrap();
+        if !can_write {
+            assert_eq!(report.done, 1);
+            assert_eq!(report.errors.len(), 1);
+            assert!(locked.exists());
+        }
+        assert!(!dir.path().join("src/a.txt").exists());
+    }
+
+    #[test]
+    fn test_delete_cancel_between_nested_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("folder");
+        fs::create_dir(&folder).unwrap();
+        for name in ["a", "b", "c"] {
+            fs::write(folder.join(name), "x").unwrap();
+        }
+        let mut ctx = TestContext::new(ConflictAction::Skip);
+        ctx.cancel_on_progress = true;
+        let report = run(&OpRequest::Delete { sources: vec![folder.clone()] }, &mut ctx);
+        assert!(report.cancelled);
+        assert_eq!(report.done, 0);
+        assert!(report.errors.is_empty());
+        assert_eq!(fs::read_dir(folder).unwrap().count(), 2);
     }
 
     #[test]

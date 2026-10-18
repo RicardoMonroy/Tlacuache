@@ -132,6 +132,7 @@ impl TextInput {
 /// A modal dialog
 #[derive(Debug, Clone)]
 pub enum Dialog {
+    Delete { sources: Vec<PathBuf>, total: Option<(u64, usize)> },
     Confirm { title: String, lines: Vec<String>, action: ConfirmAction },
     Input { title: String, prompt: String, input: TextInput, purpose: InputPurpose },
     Conflict { info: ConflictInfo, apply_all: bool },
@@ -152,6 +153,13 @@ impl Dialog {
 
     pub fn handle_key(&mut self, key: KeyEvent) -> DialogOutcome {
         match self {
+            Dialog::Delete { sources, .. } => match key.code {
+                KeyCode::Char('s') | KeyCode::Char('S') => {
+                    DialogOutcome::Confirmed(ConfirmAction::Run(OpRequest::Delete { sources: sources.clone() }))
+                }
+                KeyCode::Enter | KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => DialogOutcome::Close,
+                _ => DialogOutcome::Pending,
+            },
             Dialog::Confirm { action, .. } => match key.code {
                 KeyCode::Enter | KeyCode::Char('s') | KeyCode::Char('S') | KeyCode::Char('y') => {
                     DialogOutcome::Confirmed(action.clone())
@@ -199,6 +207,23 @@ impl Dialog {
         let dim = Style::default().fg(Color::DarkGray);
 
         let (title, border, mut lines): (String, Color, Vec<Line>) = match self {
+            Dialog::Delete { sources, total } => {
+                let what = crate::app::describe_targets(sources);
+                let size = match total {
+                    Some((bytes, files)) => format!(
+                        "{} {} · {}", files, if *files == 1 { "archivo" } else { "archivos" }, format_bytes(*bytes)
+                    ),
+                    None => "Calculando tamaño…".into(),
+                };
+                let out = vec![
+                    Line::from(format!("¿Borrar permanentemente {}?", what)),
+                    Line::from(size),
+                    Line::from("Esta acción no se puede deshacer."),
+                    Line::default(),
+                    Line::from("S borrar · Esc cancelar"),
+                ];
+                ("Borrar permanentemente".into(), Color::Red, out)
+            }
             Dialog::Confirm { title, lines, .. } => {
                 let mut out: Vec<Line> = lines.iter().map(|l| Line::from(l.clone())).collect();
                 out.push(Line::default());
@@ -306,6 +331,46 @@ mod tests {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn test_delete_confirmation_keys_and_rendering() {
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("example");
+        let mut dialog = Dialog::Delete { sources: vec![source.clone()], total: None };
+        for code in [KeyCode::Enter, KeyCode::Esc, KeyCode::Char('n'), KeyCode::Char('N')] {
+            assert_eq!(dialog.handle_key(key(code)), DialogOutcome::Close);
+        }
+        assert_eq!(dialog.handle_key(key(KeyCode::Char('y'))), DialogOutcome::Pending);
+        for code in [KeyCode::Char('s'), KeyCode::Char('S')] {
+            assert_eq!(dialog.handle_key(key(code)), DialogOutcome::Confirmed(ConfirmAction::Run(
+                OpRequest::Delete { sources: vec![source.clone()] }
+            )));
+        }
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+        let render = |terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>, dialog: &Dialog| {
+            terminal.draw(|frame| { dialog.render(frame, frame.area()); }).unwrap();
+            terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect::<String>()
+        };
+        assert!(render(&mut terminal, &dialog).contains("Calculando tamaño…"));
+        if let Dialog::Delete { total, .. } = &mut dialog {
+            *total = Some((3_565_158, 12));
+        }
+        let text = render(&mut terminal, &dialog);
+        assert!(text.contains("12 archivos · 3.4 MB"));
+        assert!(text.contains("S borrar · Esc cancelar"));
+        assert!(text.contains("Esta acción no se puede deshacer."));
+        assert!(terminal.backend().buffer().content.iter().any(|cell|
+            cell.symbol() == "B" && cell.fg == Color::Red
+        ));
+        for (files, expected) in [(1, "1 archivo · 3 B"), (0, "0 archivos · 3 B")] {
+            if let Dialog::Delete { total, .. } = &mut dialog {
+                *total = Some((3, files));
+            }
+            assert!(render(&mut terminal, &dialog).contains(expected));
+        }
+        let mut normal = Dialog::confirm("Normal", vec![], ConfirmAction::CancelOperation);
+        assert_eq!(normal.handle_key(key(KeyCode::Enter)), DialogOutcome::Confirmed(ConfirmAction::CancelOperation));
     }
 
     #[test]

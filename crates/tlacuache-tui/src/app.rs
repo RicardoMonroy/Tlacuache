@@ -79,6 +79,8 @@ pub struct App {
     status_duration: std::time::Duration,
     /// Modal dialog on top of everything, if any
     pub dialog: Option<Dialog>,
+    /// Size calculation for the current permanent-delete confirmation
+    delete_size: Option<std::sync::mpsc::Receiver<(u64, usize)>>,
     /// Help screen, if open
     pub help: Option<HelpView>,
     /// File operation queue
@@ -149,6 +151,7 @@ impl App {
             status_timestamp: None,
             status_duration: STATUS_DURATION,
             dialog: None,
+            delete_size: None,
             help: None,
             ops: OpsPanel::new(),
             pending_conflict: None,
@@ -440,10 +443,7 @@ impl App {
             Action::NewDirectory => self.request_mkdir(),
             Action::NewFile => self.request_new_file(),
             Action::Trash => self.request_trash(),
-            Action::Delete => {
-                let trash = self.key_hint(Action::Trash).unwrap_or_default();
-                self.set_status(format!("El borrado permanente aún no está disponible; {} envía a la papelera", trash));
-            }
+            Action::Delete => self.request_delete(),
             Action::NewTab => self.active_panel_mut().new_tab(show_hidden),
             Action::CloseTab => self.active_panel_mut().close_current_tab(),
             Action::NextTab => self.active_panel_mut().next_tab(),
@@ -613,6 +613,41 @@ impl App {
             vec![format!("{} {} a:", verb, what), dest_label],
             ConfirmAction::Run(request),
         ));
+    }
+
+    /// Shift+Supr always asks for explicit permanent-delete confirmation.
+    fn request_delete(&mut self) {
+        let sources = self.active_panel().active_tab().operation_targets();
+        if sources.is_empty() {
+            self.set_status("No hay nada seleccionado".into());
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let paths = sources.clone();
+        std::thread::spawn(move || {
+            let total = paths.iter().map(|path| ops_runner::tree_size(path))
+                .fold((0, 0), |(bytes, files), (b, f)| (bytes + b, files + f));
+            let _ = tx.send(total);
+        });
+        self.delete_size = Some(rx);
+        self.dialog = Some(Dialog::Delete { sources, total: None });
+    }
+
+    fn poll_delete_size(&mut self) {
+        if let Some(Dialog::Delete { total, .. }) = self.dialog.as_mut() {
+            if let Some(rx) = &self.delete_size {
+                match rx.try_recv() {
+                    Ok(size) => {
+                        *total = Some(size);
+                        self.delete_size = None;
+                    }
+                    Err(std::sync::mpsc::TryRecvError::Disconnected) => self.delete_size = None,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {}
+                }
+            }
+        } else {
+            self.delete_size = None;
+        }
     }
 
     /// Supr: send the marked entries (or the one under the cursor) to the trash
@@ -951,6 +986,7 @@ impl App {
 
     /// Handle application update (called each frame)
     pub fn update(&mut self) -> Result<()> {
+        self.poll_delete_size();
         self.poll_operations();
         self.update_status();
         for index in 0..2 {
@@ -985,7 +1021,7 @@ impl App {
 }
 
 /// "«nombre»" for one path, "N elementos" for several
-fn describe_targets(paths: &[PathBuf]) -> String {
+pub(crate) fn describe_targets(paths: &[PathBuf]) -> String {
     match paths {
         [one] => format!("«{}»", one.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
         _ => count_label(paths.len()),
@@ -1713,6 +1749,69 @@ mod tests {
             let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
             terminal.draw(|frame| app.render(frame)).unwrap();
         }
+    }
+
+    #[test]
+    fn delete_shortcut_always_confirms_and_refreshes() {
+        for confirm_trash in [false, true] {
+            let (mut app, dir) = app_with(&[]);
+            app.config.general.confirm_trash = confirm_trash;
+            let path = dir.path().join("sub/nota.txt");
+            std::fs::write(&path, "abc").unwrap();
+            app.active_panel_mut().active_tab_mut().select_name("nota.txt");
+            for code in [KeyCode::Enter, KeyCode::Esc, KeyCode::Char('n')] {
+                press(&mut app, KeyCode::Delete, KeyModifiers::SHIFT);
+                assert!(matches!(app.dialog, Some(Dialog::Delete { total: None, .. })));
+                assert!(!app.ops.is_busy());
+                press(&mut app, code, KeyModifiers::NONE);
+                assert!(app.dialog.is_none());
+                assert!(path.exists());
+            }
+            press(&mut app, KeyCode::Delete, KeyModifiers::SHIFT);
+            wait_for_app(&mut app, |app| matches!(app.dialog, Some(Dialog::Delete { total: Some((3, 1)), .. })));
+            press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
+            wait_for_app(&mut app, |app| !app.ops.is_busy());
+            assert!(!path.exists());
+            assert!(!app.active_panel().active_tab().operation_targets().contains(&path));
+            assert_eq!(app.status_message.as_deref(), Some("Borrados: 1 elemento"));
+        }
+    }
+
+    #[test]
+    fn delete_can_confirm_before_size_arrives_and_clears_marks() {
+        let (mut app, dir) = app_with(&[]);
+        let tab = app.active_panel_mut().active_tab_mut();
+        tab.select_name("nota.txt");
+        tab.toggle_mark();
+        tab.select_name("carpeta");
+        tab.toggle_mark();
+        assert_eq!(tab.operation_targets().len(), 2);
+        press(&mut app, KeyCode::Delete, KeyModifiers::SHIFT);
+        assert!(matches!(app.dialog, Some(Dialog::Delete { total: None, .. })));
+        press(&mut app, KeyCode::Char('S'), KeyModifiers::SHIFT);
+        assert!(app.dialog.is_none());
+        assert!(!app.active_panel_mut().active_tab_mut().clear_marks());
+        wait_for_app(&mut app, |app| !app.ops.is_busy());
+        assert!(!dir.path().join("sub/nota.txt").exists());
+        assert!(!dir.path().join("sub/carpeta").exists());
+    }
+
+    #[test]
+    fn delete_size_updates_only_the_current_confirmation() {
+        let (mut app, _dir) = app_with(&[]);
+        app.active_panel_mut().active_tab_mut().select_name("nota.txt");
+        press(&mut app, KeyCode::Delete, KeyModifiers::SHIFT);
+        // Hold the result to exercise a pending calculation without timing assumptions.
+        let old_result = app.delete_size.take().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.delete_size = Some(rx);
+        app.update().unwrap();
+        assert!(matches!(app.dialog, Some(Dialog::Delete { total: None, .. })));
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Delete, KeyModifiers::SHIFT);
+        assert!(tx.send((999, 999)).is_err());
+        wait_for_app(&mut app, |app| matches!(app.dialog, Some(Dialog::Delete { total: Some((0, 1)), .. })));
+        drop(old_result);
     }
 
     #[test]
