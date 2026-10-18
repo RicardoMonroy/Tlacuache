@@ -33,6 +33,8 @@ pub enum InputPurpose {
     Rename(PathBuf),
     /// Create a directory inside this path
     Mkdir(PathBuf),
+    /// Create an empty file inside this path
+    NewFile(PathBuf),
 }
 
 /// Result of a key press in a dialog

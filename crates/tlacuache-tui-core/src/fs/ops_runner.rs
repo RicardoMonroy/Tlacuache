@@ -562,6 +562,20 @@ pub fn create_dir(parent: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(target)
 }
 
+/// Create an empty file at `parent/name` without replacing an existing entry
+pub fn create_file(parent: &Path, name: &str) -> Result<PathBuf, String> {
+    validate_name(name)?;
+    let target = parent.join(name);
+    OpenOptions::new().write(true).create_new(true).open(&target).map_err(|e| {
+        if e.kind() == io::ErrorKind::AlreadyExists {
+            format!("ya existe «{}»", name)
+        } else {
+            e.to_string()
+        }
+    })?;
+    Ok(target)
+}
+
 /// Send `path` to the trash: gio first (handles every mount), then the
 /// freedesktop home trash as a fallback (ADR-007).
 pub fn trash_path(path: &Path) -> Result<(), String> {
@@ -826,6 +840,49 @@ mod tests {
         assert!(create_dir(&src, "carpeta").is_err());
         assert!(create_dir(&src, "").is_err());
         assert!(create_dir(&src, "nueva").unwrap().is_dir());
+    }
+
+    #[test]
+    fn test_create_file_empty() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = create_file(dir.path(), "notas.txt").unwrap();
+        assert_eq!(path, dir.path().join("notas.txt"));
+        assert!(path.is_file());
+        assert_eq!(fs::metadata(path).unwrap().len(), 0);
+    }
+
+    #[test]
+    fn test_create_file_preserves_existing_entries() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("file"), "original").unwrap();
+        fs::create_dir(dir.path().join("folder")).unwrap();
+        fs::write(dir.path().join("folder/child"), "child").unwrap();
+        for name in ["file", "folder"] {
+            assert_eq!(create_file(dir.path(), name), Err(format!("ya existe «{}»", name)));
+        }
+        assert_eq!(fs::read_to_string(dir.path().join("file")).unwrap(), "original");
+        assert_eq!(fs::read_to_string(dir.path().join("folder/child")).unwrap(), "child");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_create_file_preserves_broken_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let link = dir.path().join("link");
+        let target = dir.path().join("missing");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        assert_eq!(create_file(dir.path(), "link"), Err("ya existe «link»".into()));
+        assert_eq!(fs::read_link(link).unwrap(), target);
+        assert!(!target.exists());
+    }
+
+    #[test]
+    fn test_create_file_rejects_invalid_names() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in ["", "   ", ".", "..", "x/y", "bad\0name"] {
+            assert!(create_file(dir.path(), name).is_err(), "accepted invalid name: {:?}", name);
+        }
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[test]

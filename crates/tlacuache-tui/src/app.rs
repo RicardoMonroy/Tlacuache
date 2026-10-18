@@ -383,6 +383,7 @@ impl App {
             Action::MoveToPanel => self.request_transfer(true),
             Action::Rename => self.request_rename(),
             Action::NewDirectory => self.request_mkdir(),
+            Action::NewFile => self.request_new_file(),
             Action::Trash => self.request_trash(),
             Action::Delete => {
                 let trash = self.key_hint(Action::Trash).unwrap_or_default();
@@ -487,6 +488,7 @@ impl App {
                 let result = match &purpose {
                     InputPurpose::Rename(path) => ops_runner::rename_entry(path, &name),
                     InputPurpose::Mkdir(dir) => ops_runner::create_dir(dir, &name),
+                    InputPurpose::NewFile(dir) => ops_runner::create_file(dir, &name),
                 };
                 match result {
                     Ok(_) => {
@@ -570,6 +572,17 @@ impl App {
             format!("Nombre de la nueva carpeta en {}", display_path(&dir)),
             TextInput::new(""),
             InputPurpose::Mkdir(dir),
+        ));
+    }
+
+    /// Ctrl+Alt+N: ask for the name of a new empty file in the current directory
+    fn request_new_file(&mut self) {
+        let dir = self.active_panel().active_tab().current_path.clone();
+        self.dialog = Some(Dialog::input(
+            "Nuevo archivo",
+            format!("Nombre del nuevo archivo en {}", display_path(&dir)),
+            TextInput::new(""),
+            InputPurpose::NewFile(dir),
         ));
     }
 
@@ -1037,6 +1050,52 @@ mod tests {
 
     fn filter(app: &App) -> &str {
         &app.active_panel().active_tab().filter_query
+    }
+
+    #[test]
+    fn new_file_shortcut_creates_and_selects_empty_file() {
+        let (mut app, dir) = app_with(&[]);
+        press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL | KeyModifiers::ALT);
+        match app.dialog.as_ref().unwrap() {
+            Dialog::Input { title, prompt, purpose, .. } => {
+                assert_eq!(title, "Nuevo archivo");
+                assert_eq!(prompt, &format!("Nombre del nuevo archivo en {}", display_path(&dir.path().join("sub"))));
+                assert_eq!(purpose, &InputPurpose::NewFile(dir.path().join("sub")));
+            }
+            _ => panic!("expected a text input dialog"),
+        }
+        for c in "notas.txt".chars() {
+            press(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.dialog.is_none());
+        let path = dir.path().join("sub/notas.txt");
+        assert_eq!(std::fs::metadata(path).unwrap().len(), 0);
+        assert_eq!(app.active_panel().active_tab().selected_entry().unwrap().name, "notas.txt");
+    }
+
+    #[test]
+    fn new_file_errors_keep_dialog_open_for_correction() {
+        for name in ["", ".", "..", "x/y", "nota.txt", "carpeta"] {
+            let (mut app, dir) = app_with(&[]);
+            press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL | KeyModifiers::ALT);
+            for c in name.chars() {
+                press(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+            }
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            match app.dialog.as_ref().unwrap() {
+                Dialog::Input { input, .. } => assert_eq!(input.text(), name),
+                _ => panic!("expected the text input dialog to stay open"),
+            }
+            assert!(app.status_message.is_some());
+            press(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+            for c in "nuevo.txt".chars() {
+                press(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+            }
+            press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+            assert!(app.dialog.is_none());
+            assert!(dir.path().join("sub/nuevo.txt").is_file());
+        }
     }
 
     #[test]

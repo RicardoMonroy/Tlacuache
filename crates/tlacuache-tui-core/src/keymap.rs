@@ -30,6 +30,7 @@ pub enum Action {
     MoveToPanel,
     Rename,
     NewDirectory,
+    NewFile,
     Trash,
     Delete,
 
@@ -71,7 +72,7 @@ impl Action {
         &[
             GoUp, HistoryBack, HistoryForward,
             MarkDown, MarkUp, SelectAll,
-            CopyToPanel, MoveToPanel, Rename, NewDirectory, Trash, Delete,
+            CopyToPanel, MoveToPanel, Rename, NewDirectory, NewFile, Trash, Delete,
             NewTab, CloseTab, NextTab, PrevTab,
             ToggleDualPane, ToggleTerminal, ToggleSidebar, SidebarNarrower, SidebarWider,
             TogglePreview, ToggleHidden,
@@ -95,6 +96,7 @@ impl Action {
             MoveToPanel => "move_to_panel",
             Rename => "rename",
             NewDirectory => "new_directory",
+            NewFile => "new_file",
             Trash => "trash",
             Delete => "delete",
             NewTab => "new_tab",
@@ -139,6 +141,7 @@ impl Action {
             MoveToPanel => vec![k(KeyName::F(6))],
             Rename => vec![k(KeyName::F(2))],
             NewDirectory => vec![k(KeyName::F(7))],
+            NewFile => vec![Key::new(KeyName::Char('n'), true, true, false)],
             Trash => vec![k(KeyName::Delete)],
             Delete => vec![Key::shift(KeyName::Delete)],
             NewTab => vec![ctrl('t')],
@@ -180,6 +183,7 @@ impl Action {
             MoveToPanel => "Mover al otro panel",
             Rename => "Renombrar",
             NewDirectory => "Nueva carpeta",
+            NewFile => "Nuevo archivo vacío",
             Trash => "Enviar a la papelera",
             Delete => "Borrar permanentemente",
             NewTab => "Nueva pestaña",
@@ -213,7 +217,7 @@ impl Action {
         match self {
             GoUp | HistoryBack | HistoryForward | FocusPathBar => "Navegación",
             MarkDown | MarkUp | SelectAll => "Selección",
-            CopyToPanel | MoveToPanel | Rename | NewDirectory | Trash | Delete => "Archivos",
+            CopyToPanel | MoveToPanel | Rename | NewDirectory | NewFile | Trash | Delete => "Archivos",
             NewTab | CloseTab | NextTab | PrevTab => "Pestañas",
             SwitchPanel | FocusLeftPanel | FocusRightPanel | FocusSidebar => "Foco",
             ToggleDualPane | ToggleTerminal | ToggleSidebar | SidebarNarrower | SidebarWider | TogglePreview
@@ -594,6 +598,7 @@ mod tests {
         assert_eq!(action("F5"), Some(Action::CopyToPanel));
         assert_eq!(action("F6"), Some(Action::MoveToPanel));
         assert_eq!(action("F7"), Some(Action::NewDirectory));
+        assert_eq!(action("Ctrl+Alt+N"), Some(Action::NewFile));
         assert_eq!(action("Supr"), Some(Action::Trash));
         assert_eq!(action("F9"), Some(Action::ToggleSidebar));
         assert_eq!(action("Ctrl+H"), Some(Action::ToggleHidden));
@@ -621,6 +626,7 @@ mod tests {
     fn test_action_names_are_snake_case() {
         assert_eq!(Action::ToggleTerminal.to_string(), "toggle_terminal");
         assert_eq!(Action::from_str("new_tab").unwrap(), Action::NewTab);
+        assert_eq!(Action::from_str("new_file").unwrap(), Action::NewFile);
         assert!(Action::from_str("NewTab").is_err());
         for action in Action::all() {
             assert_eq!(Action::from_str(action.name()).unwrap(), *action);
@@ -637,6 +643,17 @@ mod tests {
         assert_eq!(km.action_for(&Key::parse("Ctrl+N").unwrap()), Some(Action::NewTab));
         assert_eq!(km.action_for(&Key::parse("Ctrl+T").unwrap()), None);
         assert_eq!(km.first_key(Action::NewTab), Some(Key::parse("Ctrl+N").unwrap()));
+    }
+
+    #[test]
+    fn test_new_file_override() {
+        let (km, warnings) = KeyMap::from_config(&keys_config(&[("new_file", one("Ctrl+Alt+F"))]));
+        assert!(warnings.is_empty(), "{:?}", warnings);
+        assert_eq!(km.action_for(&Key::parse("Ctrl+Alt+F").unwrap()), Some(Action::NewFile));
+        assert_eq!(km.action_for(&Key::parse("Ctrl+Alt+N").unwrap()), None);
+        assert_eq!(Action::NewFile.description(), "Nuevo archivo vacío");
+        assert_eq!(Action::NewFile.group(), "Archivos");
+        assert!(Action::all().contains(&Action::NewFile));
     }
 
     #[test]
