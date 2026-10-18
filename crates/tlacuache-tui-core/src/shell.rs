@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Shell type for generating appropriate escaping
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -22,6 +22,33 @@ pub enum Shell {
 }
 
 impl Shell {
+    /// Detect escaping rules from the executable's file name.
+    pub fn from_executable(path: impl AsRef<Path>) -> Self {
+        match path.as_ref().file_name().and_then(OsStr::to_str) {
+            Some("fish") => Self::Fish,
+            Some("nu") => Self::Nushell,
+            _ => Self::Posix,
+        }
+    }
+
+    /// Change directory without recording the injected command in ignorespace history.
+    pub fn sync_cd_command(&self, path: impl AsRef<Path>) -> String {
+        match self {
+            Self::Posix => format!(" cd -- {}", self.quote_path(path)),
+            Self::Fish => {
+                // Fish has no `cd --`; disambiguate a relative leading dash.
+                let path = path.as_ref();
+                let path = if path.to_string_lossy().starts_with('-') {
+                    Path::new(".").join(path)
+                } else {
+                    path.to_path_buf()
+                };
+                format!(" cd {}", self.quote_path(path))
+            }
+            _ => format!(" {}", self.build_cd(path)),
+        }
+    }
+
     /// Get the default shell for the current platform
     pub fn default_for_platform() -> Self {
         #[cfg(windows)]
@@ -102,64 +129,121 @@ impl Shell {
             Shell::Nushell => format!("{} &", command),
         }
     }
+}
 
-    /// Get the prompt command for OSC 7 (directory tracking)
-    pub fn osc7_prompt_command(&self) -> String {
-        match self {
-            Shell::Posix => r#"printf '\e]7;file://%s\e\\' "$PWD""#.to_string(),
-            Shell::Fish => r#"printf '\e]7;file://%s\e\\' (pwd)"#.to_string(),
-            Shell::PowerShell => r#"printf '\e]7;file://%s\e\\' $PWD.Path"#.to_string(),
-            Shell::Cmd => r#"echo \e]7;file://%CD%\e\\"#.to_string(),
-            Shell::Nushell => r#"print -r (ansi e]7;file://($env.PWD)e\\)"#.to_string(),
+/// Decode a local file URI reported by OSC 7. Raw spaces and UTF-8 are accepted too.
+pub fn parse_osc7(payload: &str) -> Option<PathBuf> {
+    let uri = payload.strip_prefix("file://")?;
+    let (host, path) = uri.split_once('/')?;
+    let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
+    if !host.is_empty() && host != "localhost" && host != hostname.trim() {
+        return None;
+    }
+    let bytes = format!("/{path}").into_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'%' {
+            let hi = char::from(*bytes.get(index + 1)?).to_digit(16)?;
+            let lo = char::from(*bytes.get(index + 2)?).to_digit(16)?;
+            decoded.push((hi * 16 + lo) as u8);
+            index += 3;
+        } else {
+            decoded.push(bytes[index]);
+            index += 1;
         }
     }
+    if decoded.contains(&0) {
+        return None;
+    }
+    #[cfg(unix)]
+    let path = {
+        use std::os::unix::ffi::OsStringExt;
+        PathBuf::from(std::ffi::OsString::from_vec(decoded))
+    };
+    #[cfg(not(unix))]
+    let path = PathBuf::from(String::from_utf8(decoded).ok()?);
+    path.is_absolute().then_some(path)
+}
 
-    /// Get shell initialization script for directory tracking
-    pub fn init_script(&self) -> String {
-        match self {
-            Shell::Posix => {
-                r#"
-# Tlacuache TUI directory tracking
+/// Temporary startup files; unsupported shells need no integration.
+pub fn integration_scripts(executable: &Path, directory: &Path, zdotdir: Option<&Path>) -> Vec<(&'static str, String)> {
+    // Encode URI delimiters and terminal controls, retaining readable UTF-8.
+    let osc7 = r#"
 _tlacuache_osc7() {
-    printf '\e]7;file://%s\e\\' "$PWD"
+    local value="$PWD" encoded= char code
+    while [[ -n "$value" ]]; do
+        char=${value%"${value#?}"}
+        value=${value#?}
+        case "$char" in
+            '%'|' '|[[:cntrl:]])
+                printf -v code '%02X' "'$char"
+                encoded="$encoded%$code"
+                ;;
+            *) encoded="$encoded$char" ;;
+        esac
+    done
+    printf '\033]7;file://%s%s\033\\' "${HOSTNAME:-${HOST:-localhost}}" "$encoded"
 }
-if [[ -n "$PROMPT_COMMAND" ]]; then
-    PROMPT_COMMAND="_tlacuache_osc7; $PROMPT_COMMAND"
+"#;
+    match executable.file_name().and_then(OsStr::to_str) {
+        Some("bash") => vec![(
+            "bashrc",
+            format!(
+                r#"
+[[ ! -f "$HOME/.bashrc" ]] || source "$HOME/.bashrc"
+{osc7}
+if [[ $(declare -p PROMPT_COMMAND 2>/dev/null) == 'declare -a'* ]]; then
+    PROMPT_COMMAND+=(_tlacuache_osc7)
 else
-    PROMPT_COMMAND="_tlacuache_osc7"
+    PROMPT_COMMAND="${{PROMPT_COMMAND:+$PROMPT_COMMAND$'\n'}}_tlacuache_osc7"
 fi
-"#.to_string()
-            }
-            Shell::Fish => {
-                r#"
-# Tlacuache TUI directory tracking
-function _tlacuache_osc7 --on-event fish_prompt
-    printf '\e]7;file://%s\e\\' (pwd)
-end
-"#.to_string()
-            }
-            Shell::PowerShell => {
-                r#"
-# Tlacuache TUI directory tracking
-function prompt {
-    $host.UI.Write("`e]7;file://$($PWD.Path)`e\\")
-    "PS> "
-}
-"#.to_string()
-            }
-            Shell::Cmd => {
-                r#"
-@echo off
-REM Tlacuache TUI directory tracking not fully supported in cmd.exe
-"#.to_string()
-            }
-            Shell::Nushell => {
-                r#"
-# Tlacuache TUI directory tracking
-$env.PROMPT_COMMAND = {|| print -r (ansi e]7;file://($env.PWD)e\\) }
-"#.to_string()
-            }
+"#
+            ),
+        )],
+        Some("zsh") => {
+            let original = zdotdir
+                .map(|p| Shell::Posix.quote_path(p))
+                .unwrap_or_else(|| "\"$HOME\"".into());
+            vec![
+                (
+                    ".zshenv",
+                    format!(
+                        r#"
+ZDOTDIR={original}
+[[ ! -f "$ZDOTDIR/.zshenv" ]] || source "$ZDOTDIR/.zshenv"
+_tlacuache_user_zdotdir=$ZDOTDIR
+ZDOTDIR={temporary}
+"#,
+                        temporary = Shell::Posix.quote_path(directory)
+                    ),
+                ),
+                (
+                    ".zshrc",
+                    format!(
+                        r#"
+ZDOTDIR=$_tlacuache_user_zdotdir
+unset _tlacuache_user_zdotdir
+[[ ! -f "$ZDOTDIR/.zshrc" ]] || source "$ZDOTDIR/.zshrc"
+{osc7}
+autoload -Uz add-zsh-hook
+add-zsh-hook precmd _tlacuache_osc7
+"#
+                    ),
+                ),
+            ]
         }
+        Some("fish") => vec![(
+            "init.fish",
+            r#"
+function _tlacuache_osc7 --on-event fish_prompt
+    set -l encoded (string escape --style=url -- "$PWD")
+    printf '\033]7;file://%s%s\033\\' "$hostname" "$encoded"
+end
+"#
+            .into(),
+        )],
+        _ => Vec::new(),
     }
 }
 
@@ -358,6 +442,59 @@ pub fn parse_shell_command(cmd: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn detects_shell_by_executable_name() {
+        for name in ["bash", "/bin/zsh", "sh", "/usr/bin/dash", "unknown"] {
+            assert_eq!(Shell::from_executable(name), Shell::Posix);
+        }
+        assert_eq!(Shell::from_executable("/usr/bin/fish"), Shell::Fish);
+        assert_eq!(Shell::from_executable("nu"), Shell::Nushell);
+    }
+
+    #[test]
+    fn sync_commands_quote_difficult_paths() {
+        for (path, posix, fish) in [
+            ("/a b", " cd -- '/a b'", " cd '/a b'"),
+            ("/a'b", " cd -- '/a'\\''b'", " cd '/a\\'b'"),
+            ("/$HOME", " cd -- '/$HOME'", " cd '/$HOME'"),
+            ("-inicial", " cd -- -inicial", " cd ./-inicial"),
+            ("/México/ñ", " cd -- /México/ñ", " cd /México/ñ"),
+        ] {
+            assert_eq!(Shell::Posix.sync_cd_command(path), posix);
+            assert_eq!(Shell::Fish.sync_cd_command(path), fish);
+        }
+    }
+
+    #[test]
+    fn osc7_accepts_only_absolute_local_file_uris() {
+        let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
+        for host in ["", "localhost", hostname.trim()] {
+            assert_eq!(parse_osc7(&format!("file://{host}/tmp")), Some(PathBuf::from("/tmp")));
+        }
+        for uri in [
+            "https://localhost/tmp",
+            "file://remote.invalid/tmp",
+            "file:relative",
+            "file://localhost",
+            "file://relative/path",
+            "file:///bad%",
+            "file:///bad%GG",
+            "file:///bad%00",
+        ] {
+            assert_eq!(parse_osc7(uri), None, "{uri}");
+        }
+    }
+
+    #[test]
+    fn osc7_decodes_bytes_and_retains_semicolons_and_raw_utf8() {
+        assert_eq!(
+            parse_osc7("file:///a%20b/%C3%A1;%27%24%25/-inicial"),
+            Some(PathBuf::from("/a b/á;'$%/-inicial"))
+        );
+        assert_eq!(parse_osc7("file://localhost/a b/á;ñ"), Some(PathBuf::from("/a b/á;ñ")));
+        assert_eq!(parse_osc7("file:///a%0Ab%1B"), Some(PathBuf::from("/a\nb\x1b")));
+    }
 
     #[test]
     fn test_quote_posix_simple() {

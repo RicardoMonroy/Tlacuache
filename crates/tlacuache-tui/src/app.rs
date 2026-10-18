@@ -6,7 +6,7 @@ use tokio::sync::mpsc;
 use tracing::debug;
 
 use tlacuache_tui_core::{
-    config::{Config, ViewMode},
+    config::{Config, TerminalConfig, ViewMode},
     keymap::{Action, KeyMap},
     fs::ops_runner::{self, OpRequest},
     ops::ConflictInfo,
@@ -292,7 +292,15 @@ impl App {
             let opts = panel_render_options(self, self.active_panel_index);
             let area = panel_areas(self.active_panel(), area, opts).terminal;
             match EmbeddedTerminal::spawn(&cwd, &self.config.terminal.shell, area.height.saturating_sub(1), area.width) {
-                Ok(terminal) => self.active_panel_mut().terminal = Some(terminal),
+                Ok(terminal) => {
+                    let panel = self.active_panel_mut();
+                    panel.shell_cwd = Some(cwd.clone());
+                    panel.terminal_panel_cwd = Some(cwd);
+                    panel.terminal_desynced = false;
+                    panel.pending_shell_cd = None;
+                    panel.failed_shell_cd = None;
+                    panel.terminal = Some(terminal);
+                }
                 Err(e) => {
                     self.active_panel_mut().terminal_visible = false;
                     self.set_status(format!("No se pudo abrir la terminal: {e}"));
@@ -328,6 +336,12 @@ impl App {
     /// Handle a key event: dialogs and the path bar take every key; in the
     /// file list typed characters filter, the rest go through the keymap
     pub fn handle_key_event(&mut self, key: KeyEvent) -> Result<()> {
+        let result = self.dispatch_key_event(key);
+        self.sync_terminals();
+        result
+    }
+
+    fn dispatch_key_event(&mut self, key: KeyEvent) -> Result<()> {
         debug!("Key event: {:?}", key);
         use crossterm::event::{KeyCode, KeyEventKind, KeyModifiers};
 
@@ -470,6 +484,7 @@ impl App {
             }
             Action::Refresh => self.refresh_active_panel()?,
         }
+        self.sync_terminals();
         Ok(())
     }
 
@@ -699,6 +714,7 @@ impl App {
             Ok(PathBarResult::Close) => self.focus = self.active_panel_focus(),
             Err(e) => self.set_status(e.to_string()),
         }
+        self.sync_terminals();
         Ok(())
     }
 
@@ -721,6 +737,12 @@ impl App {
     /// Handle a mouse event: click focuses and selects, double click opens,
     /// the wheel scrolls and the sidebar border can be dragged
     pub fn handle_mouse_event(&mut self, mouse: MouseEvent) -> Result<()> {
+        let result = self.dispatch_mouse_event(mouse);
+        self.sync_terminals();
+        result
+    }
+
+    fn dispatch_mouse_event(&mut self, mouse: MouseEvent) -> Result<()> {
         use crossterm::event::{MouseButton, MouseEventKind};
         debug!("Mouse event: {:?}", mouse);
         let (x, y) = (mouse.column, mouse.row);
@@ -864,24 +886,28 @@ impl App {
     /// Navigate to a path in the active panel
     pub fn navigate_to(&mut self, path: PathBuf) -> Result<()> {
         self.active_panel_mut().navigate_to(path)?;
+        self.sync_terminals();
         Ok(())
     }
 
     /// Go up one directory level
     pub fn go_up(&mut self) -> Result<()> {
         self.active_panel_mut().go_up()?;
+        self.sync_terminals();
         Ok(())
     }
 
     /// Go back in history
     pub fn go_back(&mut self) -> Result<()> {
         self.active_panel_mut().go_back()?;
+        self.sync_terminals();
         Ok(())
     }
 
     /// Go forward in history
     pub fn go_forward(&mut self) -> Result<()> {
         self.active_panel_mut().go_forward()?;
+        self.sync_terminals();
         Ok(())
     }
 
@@ -907,6 +933,22 @@ impl App {
         }
     }
 
+    /// Synchronize both shells, including terminals in hidden panels.
+    fn sync_terminals(&mut self) {
+        let config = self.config.terminal.clone();
+        for index in 0..2 {
+            let Some(panel) = self.panel_mut(index) else { continue };
+            match panel.sync_terminal(&config) {
+                Ok(Some(path)) => self.set_status(format!(
+                    "No se pudo sincronizar la terminal con {}",
+                    display_path(&path)
+                )),
+                Ok(None) => {}
+                Err(e) => self.set_status(format!("Error de sincronización de terminal: {e}")),
+            }
+        }
+    }
+
     /// Handle application update (called each frame)
     pub fn update(&mut self) -> Result<()> {
         self.poll_operations();
@@ -916,12 +958,18 @@ impl App {
             if panel.terminal.as_mut().is_some_and(EmbeddedTerminal::has_exited) {
                 panel.terminal = None;
                 panel.terminal_visible = false;
+                panel.shell_cwd = None;
+                panel.terminal_panel_cwd = None;
+                panel.terminal_desynced = false;
+                panel.pending_shell_cd = None;
+                panel.failed_shell_cd = None;
                 if self.active_panel_index == index && self.focus == FocusArea::Terminal {
                     self.focus = self.active_panel_focus();
                 }
                 self.set_status("La terminal terminó".to_string());
             }
         }
+        self.sync_terminals();
         // Update active panel
         self.active_panel_mut().update()?;
         Ok(())
@@ -970,6 +1018,15 @@ pub struct Panel {
     pub terminal_visible: bool,
     /// One shell shared by all tabs of this panel
     pub terminal: Option<EmbeddedTerminal>,
+    /// Last known shell directory, including injected changes.
+    pub shell_cwd: Option<PathBuf>,
+    /// A panel change is waiting for the shell to regain the foreground.
+    pub terminal_desynced: bool,
+    terminal_panel_cwd: Option<PathBuf>,
+    /// Wait for the injected cd's prompt before sending another cd.
+    pending_shell_cd: Option<PathBuf>,
+    /// Do not retry a failed target until the panel changes directory.
+    failed_shell_cd: Option<PathBuf>,
     /// Terminal height ratio
     pub terminal_height_ratio: f32,
 }
@@ -986,8 +1043,67 @@ impl Panel {
             sort_order: SortOrder::Ascending,
             terminal_visible: false,
             terminal: None,
+            shell_cwd: None,
+            terminal_desynced: false,
+            terminal_panel_cwd: None,
+            pending_shell_cd: None,
+            failed_shell_cd: None,
             terminal_height_ratio: 0.3,
         })
+    }
+
+    fn sync_terminal(&mut self, config: &TerminalConfig) -> Result<Option<PathBuf>> {
+        if self.terminal.is_none() {
+            return Ok(None);
+        }
+        let panel_changed = self.terminal_panel_cwd.as_ref() != Some(&self.active_tab().current_path);
+        if panel_changed {
+            self.failed_shell_cd = None;
+        }
+        let mut failure = None;
+        while let Some(reported) = self.terminal.as_ref().and_then(EmbeddedTerminal::take_reported_cwd) {
+            // Every prompt completes the attempt, even when cd left the shell in its old directory.
+            let pending = self.pending_shell_cd.take();
+            let awaiting_cd = pending.is_some();
+            if let Some(expected) = pending {
+                if expected != reported {
+                    self.failed_shell_cd = Some(expected.clone());
+                    self.terminal_desynced = true;
+                    failure = Some(expected);
+                }
+            }
+            self.shell_cwd = Some(reported.clone());
+            // A pending panel navigation wins over the old prompt after a foreground job.
+            if config.sync_terminal_to_panel
+                && !panel_changed
+                && !self.terminal_desynced
+                && !awaiting_cd
+                && reported.is_dir()
+                && reported != self.active_tab().current_path
+            {
+                let path = reported.canonicalize().unwrap_or(reported);
+                self.shell_cwd = Some(path.clone());
+                self.navigate_to(path)?;
+            }
+        }
+        let target = self.active_tab().current_path.clone();
+        self.terminal_panel_cwd = Some(target.clone());
+        self.terminal_desynced = config.sync_panel_to_terminal && self.shell_cwd.as_ref() != Some(&target);
+        if self.failed_shell_cd.as_ref() != Some(&target) {
+            self.failed_shell_cd = None;
+        }
+        if self.terminal_desynced && self.pending_shell_cd.is_none() && self.failed_shell_cd.is_none() {
+            let terminal = self.terminal.as_mut().unwrap();
+            if terminal.shell_in_foreground() {
+                terminal.sync_cd(&target)?;
+                if terminal.reports_cwd() {
+                    self.pending_shell_cd = Some(target.clone());
+                }
+                self.shell_cwd = Some(target);
+                self.terminal_desynced = false;
+            }
+        }
+        Ok(failure)
     }
 
     /// Get the active tab
@@ -1128,6 +1244,323 @@ mod tests {
         &app.active_panel().active_tab().filter_query
     }
 
+    fn wait_for_app(app: &mut App, mut condition: impl FnMut(&App) -> bool) {
+        let start = std::time::Instant::now();
+        loop {
+            app.update().unwrap();
+            if condition(app) {
+                break;
+            }
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(5),
+                "Terminal sync timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
+    fn start_sync_terminal(panel: &mut Panel, home: &std::path::Path) {
+        std::fs::write(
+            home.join(".bashrc"),
+            "PS1='test> '\nPROMPT_COMMAND='printf x >> \"$HOME/prompts\"'\n",
+        )
+        .unwrap();
+        let cwd = panel.active_tab().current_path.clone();
+        let mut command = portable_pty::CommandBuilder::new("bash");
+        command.env("HOME", home);
+        let terminal = EmbeddedTerminal::spawn_command(&cwd, command, 10, 200).unwrap();
+        let start = std::time::Instant::now();
+        while terminal.take_reported_cwd().as_ref() != Some(&cwd) {
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(5),
+                "Shell startup timed out"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panel.shell_cwd = Some(cwd.clone());
+        panel.terminal_panel_cwd = Some(cwd);
+        panel.terminal = Some(terminal);
+        panel.terminal_visible = true;
+    }
+
+    fn assert_shell_directory(app: &mut App, expected: &std::path::Path) {
+        let marker = expected.join("sync-marker");
+        let _ = std::fs::remove_file(&marker);
+        app.left_panel
+            .terminal
+            .as_mut()
+            .unwrap()
+            .write(b"printf ok > sync-marker\r")
+            .unwrap();
+        wait_for_app(app, |_| std::fs::read_to_string(&marker).ok().as_deref() == Some("ok"));
+    }
+
+    #[test]
+    fn panel_navigation_and_tab_changes_sync_shell_and_clear_prompt_input() {
+        let (mut app, dir) = app_with(&[]);
+        let home = tempfile::tempdir().unwrap();
+        start_sync_terminal(&mut app.left_panel, home.path());
+        app.focus = FocusArea::LeftPanel;
+        // A partially typed command must be discarded before injecting the cd.
+        app.left_panel.terminal.as_mut().unwrap().write(b"touch stray").unwrap();
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.left_panel.active_tab().current_path, dir.path().join("sub/carpeta"));
+        assert_shell_directory(&mut app, &dir.path().join("sub/carpeta"));
+        assert!(!dir.path().join("sub/stray").exists());
+
+        let difficult = dir.path().join("-México's $carpeta;100%");
+        std::fs::create_dir(&difficult).unwrap();
+        app.navigate_to(difficult.clone()).unwrap();
+        assert_shell_directory(&mut app, &difficult);
+        app.go_up().unwrap();
+        assert_shell_directory(&mut app, dir.path());
+        app.go_back().unwrap();
+        assert_shell_directory(&mut app, &difficult);
+        app.go_forward().unwrap();
+        assert_shell_directory(&mut app, dir.path());
+
+        app.run_action(Action::NewTab).unwrap();
+        app.navigate_to(dir.path().join("sub/carpeta")).unwrap();
+        assert_shell_directory(&mut app, &dir.path().join("sub/carpeta"));
+        app.run_action(Action::PrevTab).unwrap();
+        assert_shell_directory(&mut app, dir.path());
+        app.run_action(Action::NextTab).unwrap();
+        assert_shell_directory(&mut app, &dir.path().join("sub/carpeta"));
+        app.run_action(Action::CloseTab).unwrap();
+        assert_shell_directory(&mut app, dir.path());
+
+        app.run_action(Action::FocusPathBar).unwrap();
+        app.left_panel.active_tab_mut().path_input = Some(difficult.to_string_lossy().into_owned());
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_shell_directory(&mut app, &difficult);
+        press(&mut app, KeyCode::Backspace, KeyModifiers::NONE);
+        assert_shell_directory(&mut app, dir.path());
+    }
+
+    #[test]
+    fn foreground_job_defers_cd_and_displays_yellow_indicator_until_it_finishes() {
+        let (mut app, dir) = app_with(&[]);
+        let home = tempfile::tempdir().unwrap();
+        start_sync_terminal(&mut app.left_panel, home.path());
+        app.left_panel.terminal.as_mut().unwrap().write(b"sleep 2\r").unwrap();
+        wait_for_app(&mut app, |app| {
+            !app.left_panel.terminal.as_ref().unwrap().shell_in_foreground()
+        });
+        let target = dir.path().join("sub/carpeta");
+        app.navigate_to(target.clone()).unwrap();
+        assert!(app.left_panel.terminal_desynced);
+        assert_eq!(app.left_panel.shell_cwd.as_ref(), Some(&dir.path().join("sub")));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        terminal.draw(|frame| app.render(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        assert!(
+            buffer
+                .content
+                .iter()
+                .any(|cell| cell.symbol() == "↺" && cell.fg == ratatui::style::Color::Yellow)
+        );
+        // Repeated updates must leave the cd pending while sleep owns the foreground.
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_millis(200) {
+            app.update().unwrap();
+            assert!(app.left_panel.terminal_desynced);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        wait_for_app(&mut app, |app| !app.left_panel.terminal_desynced);
+        assert_eq!(app.left_panel.active_tab().current_path, target);
+        assert_shell_directory(&mut app, &target);
+        assert!(!app.left_panel.terminal_desynced);
+    }
+
+    #[test]
+    fn osc7_navigates_only_active_tab_with_history_and_without_cd_feedback() {
+        let (mut app, dir) = app_with(&[]);
+        let home = tempfile::tempdir().unwrap();
+        start_sync_terminal(&mut app.left_panel, home.path());
+        app.left_panel.new_tab(false);
+        let target = dir.path().join("sub/carpeta");
+        app.left_panel
+            .terminal
+            .as_mut()
+            .unwrap()
+            .write(
+                format!(
+                    "cd -- {}\r",
+                    tlacuache_tui_core::shell::Shell::Posix.quote_path(&target)
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        wait_for_app(&mut app, |app| app.left_panel.active_tab().current_path == target);
+        assert_eq!(app.left_panel.tabs[0].current_path, dir.path().join("sub"));
+        assert_eq!(app.left_panel.active_tab().history.entries().len(), 2);
+        assert_eq!(app.left_panel.shell_cwd.as_ref(), Some(&target));
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_millis(200) {
+            app.update().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(std::fs::read_to_string(home.path().join("prompts")).unwrap(), "xx");
+        app.go_back().unwrap();
+        assert_shell_directory(&mut app, &dir.path().join("sub"));
+    }
+
+    #[test]
+    fn shell_can_return_to_previous_directory_before_app_reads_injected_cd_prompt() {
+        let (mut app, dir) = app_with(&[]);
+        let home = tempfile::tempdir().unwrap();
+        start_sync_terminal(&mut app.left_panel, home.path());
+        let original = dir.path().join("sub");
+        app.navigate_to(original.join("carpeta")).unwrap();
+        // Both the injected cd and a subsequent user cd can complete between frames.
+        app.left_panel
+            .terminal
+            .as_mut()
+            .unwrap()
+            .write(
+                format!(
+                    "cd -- {}; printf done > {}\r",
+                    tlacuache_tui_core::shell::Shell::Posix.quote_path(&original),
+                    tlacuache_tui_core::shell::Shell::Posix.quote_path(home.path().join("completed"))
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        let start = std::time::Instant::now();
+        while !home.path().join("completed").exists() {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        wait_for_app(&mut app, |app| app.left_panel.active_tab().current_path == original);
+        assert_eq!(app.left_panel.shell_cwd.as_ref(), Some(&original));
+    }
+
+    #[test]
+    fn failed_cd_does_not_retry_until_panel_changes_directory() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct RestorePermissions {
+            path: PathBuf,
+            permissions: std::fs::Permissions,
+        }
+        impl Drop for RestorePermissions {
+            fn drop(&mut self) {
+                std::fs::set_permissions(&self.path, self.permissions.clone()).unwrap();
+            }
+        }
+
+        let (mut app, dir) = app_with(&[]);
+        let home = tempfile::tempdir().unwrap();
+        start_sync_terminal(&mut app.left_panel, home.path());
+        let original = dir.path().join("sub");
+        let denied = dir.path().join("sin permisos");
+        std::fs::create_dir(&denied).unwrap();
+        let restore = RestorePermissions {
+            path: denied.clone(),
+            permissions: std::fs::metadata(&denied).unwrap().permissions(),
+        };
+        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).unwrap();
+        app.navigate_to(denied.clone()).unwrap();
+        wait_for_app(&mut app, |app| {
+            app.left_panel.pending_shell_cd.is_none() && app.left_panel.shell_cwd.as_ref() == Some(&original)
+        });
+        assert_eq!(app.left_panel.active_tab().current_path, denied);
+        assert!(app.left_panel.terminal_desynced);
+        assert_eq!(app.left_panel.failed_shell_cd.as_ref(), Some(&denied));
+        let message = format!("No se pudo sincronizar la terminal con {}", display_path(&denied));
+        assert_eq!(app.status_message.as_ref(), Some(&message));
+        // The initial prompt and the failed cd produce exactly two prompt executions.
+        assert_eq!(std::fs::read_to_string(home.path().join("prompts")).unwrap(), "xx");
+        let start = std::time::Instant::now();
+        while start.elapsed() < std::time::Duration::from_millis(200) {
+            app.update().unwrap();
+            assert!(app.left_panel.pending_shell_cd.is_none());
+            assert!(app.left_panel.terminal_desynced);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert_eq!(std::fs::read_to_string(home.path().join("prompts")).unwrap(), "xx");
+
+        let valid = original.join("carpeta");
+        app.navigate_to(valid.clone()).unwrap();
+        wait_for_app(&mut app, |app| {
+            app.left_panel.pending_shell_cd.is_none() && app.left_panel.shell_cwd.as_ref() == Some(&valid)
+        });
+        assert!(!app.left_panel.terminal_desynced);
+        assert!(app.left_panel.failed_shell_cd.is_none());
+        assert_shell_directory(&mut app, &valid);
+
+        // Leaving the failed target also allows a later visit after its permissions are fixed.
+        drop(restore);
+        app.navigate_to(denied.clone()).unwrap();
+        wait_for_app(&mut app, |app| {
+            app.left_panel.pending_shell_cd.is_none() && app.left_panel.shell_cwd.as_ref() == Some(&denied)
+        });
+        assert_shell_directory(&mut app, &denied);
+    }
+
+    #[test]
+    fn sync_directions_can_be_disabled_independently() {
+        let (mut app, dir) = app_with(&[]);
+        let home = tempfile::tempdir().unwrap();
+        start_sync_terminal(&mut app.left_panel, home.path());
+        app.config.terminal.sync_panel_to_terminal = false;
+        app.navigate_to(dir.path().join("sub/carpeta")).unwrap();
+        assert!(!app.left_panel.terminal_desynced);
+        assert_shell_directory(&mut app, &dir.path().join("sub"));
+
+        app.config.terminal.sync_terminal_to_panel = false;
+        app.navigate_to(dir.path().join("sub/carpeta")).unwrap();
+        app.left_panel
+            .terminal
+            .as_mut()
+            .unwrap()
+            .write(
+                format!(
+                    "cd -- {}\r",
+                    tlacuache_tui_core::shell::Shell::Posix.quote_path(dir.path())
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        wait_for_app(&mut app, |app| app.left_panel.shell_cwd.as_deref() == Some(dir.path()));
+        assert_eq!(app.left_panel.active_tab().current_path, dir.path().join("sub/carpeta"));
+        app.config.terminal.sync_panel_to_terminal = true;
+        app.update().unwrap();
+        assert_shell_directory(&mut app, &dir.path().join("sub/carpeta"));
+    }
+
+    #[test]
+    fn hidden_terminals_on_both_panels_continue_syncing() {
+        let (mut app, dir) = app_with(&[]);
+        let left_home = tempfile::tempdir().unwrap();
+        let right_home = tempfile::tempdir().unwrap();
+        start_sync_terminal(&mut app.left_panel, left_home.path());
+        start_sync_terminal(app.right_panel.as_mut().unwrap(), right_home.path());
+        app.left_panel.terminal_visible = false;
+        app.dual_pane = false;
+        let target = dir.path().join("sub/carpeta");
+        app.right_panel
+            .as_mut()
+            .unwrap()
+            .terminal
+            .as_mut()
+            .unwrap()
+            .write(
+                format!(
+                    "cd -- {}\r",
+                    tlacuache_tui_core::shell::Shell::Posix.quote_path(&target)
+                )
+                .as_bytes(),
+            )
+            .unwrap();
+        wait_for_app(&mut app, |app| {
+            app.right_panel.as_ref().unwrap().active_tab().current_path == target
+        });
+        assert_eq!(app.left_panel.active_tab().current_path, dir.path().join("sub"));
+        app.navigate_to(dir.path().to_path_buf()).unwrap();
+        assert_shell_directory(&mut app, dir.path());
+    }
+
     #[test]
     fn terminal_visibility_and_focus_follow_f4_and_leave_terminal() {
         let (mut app, dir) = app_with(&[]);
@@ -1149,18 +1582,21 @@ mod tests {
         assert!(!app.left_panel.terminal_visible);
         assert!(app.left_panel.terminal.is_some());
 
-        app.left_panel.terminal.as_mut().unwrap().write(b"KEEP=retained\n").unwrap();
+        app.left_panel.terminal.as_mut().unwrap().write(b"KEEP=retained; printf ready > ready\n").unwrap();
+        wait_for_app(&mut app, |_| dir.path().join("sub/ready").exists());
         app.left_panel.new_tab(false);
         app.navigate_to(dir.path().join("sub/carpeta")).unwrap();
+        wait_for_app(&mut app, |app| !app.left_panel.terminal_desynced);
         press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
         app.handle_paste("printf '%s' \"$KEEP\" > retained\n");
-        let marker = dir.path().join("sub/retained");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let marker = dir.path().join("sub/carpeta/retained");
         let start = std::time::Instant::now();
         while std::fs::read_to_string(&marker).ok().as_deref() != Some("retained") {
             assert!(start.elapsed() < std::time::Duration::from_secs(5), "Shell persistence timed out");
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert!(!dir.path().join("sub/carpeta/retained").exists());
+        assert!(!dir.path().join("sub/retained").exists());
     }
 
     #[test]

@@ -336,7 +336,9 @@ pub fn render_panel(frame: &mut Frame, panel: &mut Panel, area: Rect, opts: Pane
     }
 
     if areas.terminal.height > 0 {
-        let title_style = if opts.terminal_focused {
+        let title_style = if panel.terminal_desynced {
+            Style::default().fg(Color::Yellow)
+        } else if opts.terminal_focused {
             Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
         } else {
             separator
@@ -344,7 +346,10 @@ pub fn render_panel(frame: &mut Frame, panel: &mut Panel, area: Rect, opts: Pane
         let block = Block::default()
             .borders(Borders::TOP)
             .border_style(separator)
-            .title(Span::styled(" Terminal ", title_style));
+            .title(Span::styled(
+                if panel.terminal_desynced { " Terminal [↺] " } else { " Terminal " },
+                title_style,
+            ));
         let inner = block.inner(areas.terminal);
         frame.render_widget(block, areas.terminal);
         if let Some(terminal) = panel.terminal.as_mut() {

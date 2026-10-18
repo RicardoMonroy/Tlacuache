@@ -10,21 +10,56 @@ use ratatui::{
     style::{Color, Modifier, Style},
 };
 use std::{
+    collections::VecDeque,
     io::{Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
     thread::{self, JoinHandle},
 };
-use tlacuache_tui_core::preview::text::sanitize_line;
+use tlacuache_tui_core::{
+    preview::text::sanitize_line,
+    shell::{Shell, integration_scripts, parse_osc7},
+};
+
+struct DirectoryCallbacks {
+    cwd: Arc<Mutex<VecDeque<PathBuf>>>,
+    replies: Vec<u8>,
+}
+
+impl vt100::Callbacks for DirectoryCallbacks {
+    fn unhandled_csi(&mut self, _: &mut vt100::Screen, i1: Option<u8>, i2: Option<u8>, params: &[&[u16]], c: char) {
+        // Fish waits for primary device attributes before displaying its first prompt.
+        if c == 'c' && i1.is_none() && i2.is_none() && (params.is_empty() || params == [&[0][..]]) {
+            self.replies.extend_from_slice(b"\x1b[?1;2c");
+        }
+    }
+
+    fn unhandled_osc(&mut self, _: &mut vt100::Screen, params: &[&[u8]]) {
+        if params.first() != Some(&b"7".as_slice()) {
+            return;
+        }
+        let payload = params[1..].join(&b';');
+        if let Ok(payload) = std::str::from_utf8(&payload) {
+            if let Some(path) = parse_osc7(payload) {
+                self.cwd.lock().unwrap().push_back(path);
+            }
+        }
+    }
+}
 
 pub struct EmbeddedTerminal {
     master: Box<dyn MasterPty + Send>,
-    writer: Box<dyn Write + Send>,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
     child: Box<dyn Child + Send + Sync>,
-    parser: Arc<Mutex<vt100::Parser>>,
+    parser: Arc<Mutex<vt100::Parser<DirectoryCallbacks>>>,
+    cwd: Arc<Mutex<VecDeque<PathBuf>>>,
+    shell: Shell,
+    reports_cwd: bool,
+    /// Startup files must outlive the shell (including its first prompt).
+    _integration: tempfile::TempDir,
     exited: Arc<AtomicBool>,
     stopping: Arc<AtomicBool>,
     reader: Option<JoinHandle<()>>,
@@ -33,8 +68,6 @@ pub struct EmbeddedTerminal {
 
 impl EmbeddedTerminal {
     pub fn spawn(cwd: &Path, shell: &str, rows: u16, cols: u16) -> Result<Self> {
-        let (rows, cols) = (rows.max(1), cols.max(1));
-        let pair = native_pty_system().openpty(pty_size(rows, cols))?;
         let shell = if shell.is_empty() {
             std::env::var_os("SHELL")
                 .filter(|s| !s.is_empty())
@@ -42,12 +75,46 @@ impl EmbeddedTerminal {
         } else {
             shell.into()
         };
-        let mut command = CommandBuilder::new(shell);
+        Self::spawn_command(cwd, CommandBuilder::new(shell), rows, cols)
+    }
+
+    pub(crate) fn spawn_command(cwd: &Path, mut command: CommandBuilder, rows: u16, cols: u16) -> Result<Self> {
+        let (rows, cols) = (rows.max(1), cols.max(1));
+        let pair = native_pty_system().openpty(pty_size(rows, cols))?;
+        let executable = PathBuf::from(&command.get_argv()[0]);
+        let shell = Shell::from_executable(&executable);
+        let integration = tempfile::tempdir()?;
+        let zdotdir = command.get_env("ZDOTDIR").map(Path::new);
+        let scripts = integration_scripts(&executable, integration.path(), zdotdir);
+        let reports_cwd = !scripts.is_empty();
+        for (name, script) in scripts {
+            std::fs::write(integration.path().join(name), script)?;
+        }
+        match executable.file_name().and_then(|name| name.to_str()) {
+            Some("bash") => {
+                command.arg("--rcfile");
+                command.arg(integration.path().join("bashrc"));
+                command.arg("-i");
+            }
+            Some("zsh") => {
+                command.env("ZDOTDIR", integration.path());
+                command.arg("-i");
+            }
+            Some("fish") => {
+                command.arg("--init-command");
+                command.arg(format!(
+                    "source {}",
+                    Shell::Fish.quote_path(integration.path().join("init.fish"))
+                ));
+                command.arg("-i");
+            }
+            _ => {}
+        }
         command.cwd(cwd);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         let mut reader = pair.master.try_clone_reader()?;
-        let writer = pair.master.take_writer()?;
+        let writer = Arc::new(Mutex::new(pair.master.take_writer()?));
         let fd = pair
             .master
             .as_raw_fd()
@@ -55,11 +122,22 @@ impl EmbeddedTerminal {
         let child = pair.slave.spawn_command(command)?;
         drop(pair.slave);
 
+        let cwd = Arc::new(Mutex::new(VecDeque::new()));
+        let callbacks = DirectoryCallbacks {
+            cwd: Arc::clone(&cwd),
+            replies: Vec::new(),
+        };
         let mut terminal = Self {
             master: pair.master,
             writer,
             child,
-            parser: Arc::new(Mutex::new(vt100::Parser::new(rows, cols, 1000))),
+            parser: Arc::new(Mutex::new(vt100::Parser::new_with_callbacks(
+                rows, cols, 1000, callbacks,
+            ))),
+            cwd,
+            shell,
+            reports_cwd,
+            _integration: integration,
             exited: Arc::new(AtomicBool::new(false)),
             stopping: Arc::new(AtomicBool::new(false)),
             reader: None,
@@ -68,6 +146,7 @@ impl EmbeddedTerminal {
         let parser = Arc::clone(&terminal.parser);
         let exited = Arc::clone(&terminal.exited);
         let stopping = Arc::clone(&terminal.stopping);
+        let writer = Arc::clone(&terminal.writer);
         terminal.reader = Some(thread::Builder::new().name("terminal-reader".into()).spawn(move || {
             let mut bytes = [0; 8192];
             while !stopping.load(Ordering::Acquire) {
@@ -93,6 +172,14 @@ impl EmbeddedTerminal {
                     Ok(len) => {
                         let Ok(mut parser) = parser.lock() else { break };
                         parser.process(&bytes[..len]);
+                        let replies = std::mem::take(&mut parser.callbacks_mut().replies);
+                        drop(parser);
+                        if !replies.is_empty() {
+                            let Ok(mut writer) = writer.lock() else { break };
+                            if writer.write_all(&replies).and_then(|_| writer.flush()).is_err() {
+                                break;
+                            }
+                        }
                     }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(_) => break,
@@ -104,9 +191,30 @@ impl EmbeddedTerminal {
     }
 
     pub fn write(&mut self, bytes: &[u8]) -> Result<()> {
-        self.writer.write_all(bytes)?;
-        self.writer.flush()?;
+        let mut writer = self.writer.lock().unwrap();
+        writer.write_all(bytes)?;
+        writer.flush()?;
         Ok(())
+    }
+
+    /// Preserve prompt order so a user cd immediately after an injected cd is not lost.
+    pub fn take_reported_cwd(&self) -> Option<PathBuf> {
+        self.cwd.lock().unwrap().pop_front()
+    }
+
+    pub fn reports_cwd(&self) -> bool {
+        self.reports_cwd
+    }
+
+    pub fn shell_in_foreground(&self) -> bool {
+        match (self.master.process_group_leader(), self.child.process_id()) {
+            (Some(group), Some(pid)) => group as u32 == pid,
+            _ => false,
+        }
+    }
+
+    pub fn sync_cd(&mut self, path: &Path) -> Result<()> {
+        self.write(format!("\x05\x15{}\r", self.shell.sync_cd_command(path)).as_bytes())
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) -> Result<()> {
@@ -322,6 +430,182 @@ mod tests {
     use super::*;
     use ratatui::{Terminal, backend::TestBackend};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn osc7_callbacks_handle_both_terminators_and_semicolons() {
+        let cwd = Arc::new(Mutex::new(VecDeque::new()));
+        let mut parser = vt100::Parser::new_with_callbacks(
+            4,
+            80,
+            0,
+            DirectoryCallbacks {
+                cwd: Arc::clone(&cwd),
+                replies: Vec::new(),
+            },
+        );
+        for terminator in [b"\x07".as_slice(), b"\x1b\\".as_slice()] {
+            parser.process(b"\x1b]7;file://localhost/a%20b");
+            parser.process(terminator);
+            assert_eq!(cwd.lock().unwrap().pop_front(), Some(PathBuf::from("/a b")));
+        }
+        parser.process("\x1b]7;file:///á;a;b\x07".as_bytes());
+        assert_eq!(cwd.lock().unwrap().pop_front(), Some(PathBuf::from("/á;a;b")));
+        parser.process(b"\x1b]9;file:///ignored\x07\x1b]7;file://remote.invalid/tmp\x07");
+        assert!(cwd.lock().unwrap().is_empty());
+        parser.process(b"\x1b[0c");
+        assert_eq!(parser.callbacks().replies, b"\x1b[?1;2c");
+    }
+
+    fn wait_for_cwd(terminal: &EmbeddedTerminal, expected: &Path) {
+        let start = Instant::now();
+        let mut reported = None;
+        loop {
+            if let Some(path) = terminal.take_reported_cwd() {
+                if path == expected {
+                    return;
+                }
+                reported = Some(path);
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "Expected {expected:?}, got {reported:?}; screen: {:?}",
+                terminal.parser.lock().unwrap().screen().contents()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    fn check_shell_integration(shell: &str, bash_array: bool, custom_zdotdir: bool) {
+        // HOME is per child; parallel tests never mutate the process environment.
+        if shell != "bash"
+            && !std::process::Command::new(shell)
+                .arg("--version")
+                .output()
+                .is_ok_and(|s| s.status.success())
+        {
+            eprintln!("Skipping unavailable shell: {shell}");
+            return;
+        }
+        let home = tempfile::tempdir().unwrap();
+        let rc_dir = if custom_zdotdir {
+            let path = home.path().join("z dot's");
+            std::fs::create_dir(&path).unwrap();
+            path
+        } else {
+            home.path().to_path_buf()
+        };
+        let rc = match shell {
+            "bash" => {
+                if bash_array {
+                    "export TLACUACHE_MARKER=loaded\nPS1='test> '\nPROMPT_COMMAND=('printf array >> hooks')\n"
+                } else {
+                    "export TLACUACHE_MARKER=loaded\nPS1='test> '\nPROMPT_COMMAND='printf string >> hooks'\n"
+                }
+            }
+            "zsh" => {
+                "export TLACUACHE_MARKER=$TLACUACHE_ENV_MARKER\nPROMPT='test> '\nprecmd() { printf zsh >> hooks; }\n"
+            }
+            _ => concat!(
+                "set -gx TLACUACHE_MARKER loaded\nfunction fish_prompt; printf 'test> '; end\n",
+                // Simulate a missing hostname command and record accidental calls to it.
+                "function hostname; printf called > \"$HOME/hostname-called\"; return 127; end\n",
+            ),
+        };
+        if shell == "zsh" {
+            std::fs::write(rc_dir.join(".zshenv"), "export TLACUACHE_ENV_MARKER=loaded\n").unwrap();
+        }
+        let rc_file = match shell {
+            "bash" => rc_dir.join(".bashrc"),
+            "zsh" => rc_dir.join(".zshrc"),
+            _ => {
+                let config = home.path().join(".config/fish");
+                std::fs::create_dir_all(&config).unwrap();
+                config.join("config.fish")
+            }
+        };
+        std::fs::write(&rc_file, rc).unwrap();
+        let control_path = home.path().join("control\n\x07\x1b");
+        std::fs::create_dir(&control_path).unwrap();
+        let mut command = CommandBuilder::new(shell);
+        command.env("TLACUACHE_CONTROL_PATH", &control_path);
+        command.env("HOME", home.path());
+        command.env("XDG_CONFIG_HOME", home.path().join(".config"));
+        command.env_remove("ZDOTDIR");
+        if custom_zdotdir {
+            command.env("ZDOTDIR", &rc_dir);
+        }
+        let mut terminal = EmbeddedTerminal::spawn_command(home.path(), command, 12, 200).unwrap();
+        wait_for_cwd(&terminal, home.path());
+        assert!(terminal.shell_in_foreground());
+        terminal.write(b"printf '%s' \"$TLACUACHE_MARKER\" > marker\r").unwrap();
+        let start = Instant::now();
+        while std::fs::read_to_string(home.path().join("marker")).ok().as_deref() != Some("loaded") {
+            assert!(
+                start.elapsed() < Duration::from_secs(5),
+                "{shell}: marker {:?}, screen {:?}",
+                std::fs::read_to_string(home.path().join("marker")),
+                terminal.parser.lock().unwrap().screen().contents()
+            );
+            thread::sleep(Duration::from_millis(10));
+        }
+        let paths = ["a b", "comilla's", "$dólar;por%ciento", "-inicial", "México"];
+        for name in paths {
+            let target = home.path().join(name);
+            std::fs::create_dir(&target).unwrap();
+            terminal.sync_cd(&target).unwrap();
+            wait_for_cwd(&terminal, &target);
+        }
+        // Controls travel through a variable so readline never interprets them as input.
+        terminal.write(b"cd \"$TLACUACHE_CONTROL_PATH\"\r").unwrap();
+        wait_for_cwd(&terminal, &control_path);
+        assert_eq!(std::fs::read_to_string(rc_file).unwrap(), rc);
+        if shell == "fish" {
+            assert!(!home.path().join("hostname-called").exists());
+        }
+        if shell != "fish" {
+            let expected = if shell == "zsh" {
+                "zsh"
+            } else if bash_array {
+                "array"
+            } else {
+                "string"
+            };
+            assert!(
+                std::fs::read_to_string(home.path().join("hooks"))
+                    .unwrap()
+                    .contains(expected)
+            );
+        }
+        let integration = terminal._integration.path().to_path_buf();
+        assert!(integration.exists());
+        drop(terminal);
+        assert!(!integration.exists());
+    }
+
+    #[test]
+    fn bash_integration_loads_rc_and_preserves_string_prompt_command() {
+        check_shell_integration("bash", false, false);
+    }
+
+    #[test]
+    fn bash_integration_preserves_array_prompt_command() {
+        check_shell_integration("bash", true, false);
+    }
+
+    #[test]
+    fn zsh_integration_loads_user_rc_and_prompt_hooks() {
+        check_shell_integration("zsh", false, false);
+    }
+
+    #[test]
+    fn zsh_integration_restores_custom_zdotdir() {
+        check_shell_integration("zsh", false, true);
+    }
+
+    #[test]
+    fn fish_integration_loads_config_and_reports_cwd() {
+        check_shell_integration("fish", false, false);
+    }
 
     #[test]
     fn encodes_xterm_keys() {
