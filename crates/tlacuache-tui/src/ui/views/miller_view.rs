@@ -1,86 +1,60 @@
-//! Miller view implementation
+//! Column widths of the Miller view: ancestors | current folder | folder under the cursor
 
-use anyhow::Result;
-use std::path::PathBuf;
-use tlacuache_tui_core::{
-    entry::{FileEntry, FileType},
-    history::History,
-};
+/// Narrowest column, in cells
+pub const MIN_COLUMN: u16 = 16;
+/// Widest ancestor column, in cells
+const MAX_ANCESTOR: u16 = 28;
 
-use ratatui::{
-    layout::Rect,
-    Frame,
-    style::{Color, Modifier, Style},
-    text::{Line, Span, Text},
-    widgets::{Block, Borders, List, ListItem, ListState, Paragraph},
-};
-
-use crate::layout::FocusArea;
-
-/// Miller view for displaying directory hierarchy in columns
-pub struct MillerView {
-    /// Columns representing directory levels
-    pub columns: Vec<Vec<FileEntry>>,
-    /// Currently selected column index
-    pub selected_column: usize,
-    /// Currently selected item index within the selected column
-    pub selected_index: usize,
+/// How the list area is split for the Miller view
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MillerLayout {
+    /// How many ancestor columns fit (nearest ancestors first)
+    pub ancestors: usize,
+    /// Width of each ancestor column
+    pub ancestor_width: u16,
+    /// Width of the current folder's column
+    pub active: u16,
+    /// Width of the column showing the folder under the cursor (0 when it does not fit)
+    pub right: u16,
 }
 
-impl MillerView {
-    /// Create a new Miller view
-    pub fn new() -> Self {
-        Self {
-            columns: Vec::new(),
-            selected_column: 0,
-            selected_index: 0,
-        }
-    }
-    
-    /// Update the view with files from a directory
-    pub fn update_with_files(&mut self, files: Vec<FileEntry>, _start_path: PathBuf) -> Result<()> {
-        // Clear existing columns
-        self.columns.clear();
-        
-        // Add files as first column
-        if !files.is_empty() {
-            self.columns.push(files);
-            self.selected_column = 0;
-            self.selected_index = 0;
-        }
-        
-        Ok(())
-    }
-    
-    /// Get the currently selected file entry
-    pub fn get_selected_entry(&self) -> Option<&FileEntry> {
-        self.columns.get(self.selected_column)
-            .and_then(|col| col.get(self.selected_index))
-    }
-    
-    /// Render the view in the given area
-    pub fn render(&mut self, frame: &mut Frame, area: Rect, focus: FocusArea) {
-        // For now, just render a placeholder
-        let block = Block::default()
-            .title("Miller View")
-            .borders(Borders::ALL);
-        
-        let empty = vec![Line::from("Miller view not fully implemented")];
-        let paragraph = Paragraph::new(Text::from(empty))
-            .block(block);
-        
-        frame.render_widget(paragraph, area);
-    }
+/// Split `width` cells for a folder `depth` levels below `/`
+pub fn miller_layout(width: u16, depth: usize) -> MillerLayout {
+    let right = if width >= MIN_COLUMN * 3 { (width * 3 / 10).max(MIN_COLUMN) } else { 0 };
+    let active_min = (width * 2 / 5).max(MIN_COLUMN).min(width);
+    let rest = width.saturating_sub(right + active_min);
+    let ancestor_width = (width / 6).clamp(MIN_COLUMN, MAX_ANCESTOR);
+    let ancestors = ((rest / ancestor_width) as usize).min(depth);
+    let active = width - right - ancestors as u16 * ancestor_width;
+    MillerLayout { ancestors, ancestor_width, active, right }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
-    
+
     #[test]
-    fn test_miller_view_creation() {
-        let view = MillerView::new();
-        assert_eq!(view.columns.len(), 0);
+    fn wide_panels_show_ancestors_and_the_right_column() {
+        let l = miller_layout(160, 5);
+        assert_eq!(l.right, 48);
+        assert_eq!((l.ancestors, l.ancestor_width), (1, 26));
+        assert_eq!(l.ancestors as u16 * l.ancestor_width + l.active + l.right, 160);
+        assert!(l.active >= 64);
+    }
+
+    #[test]
+    fn ancestors_are_limited_by_depth() {
+        let l = miller_layout(400, 2);
+        assert_eq!(l.ancestors, 2);
+        assert_eq!(l.ancestors as u16 * l.ancestor_width + l.active + l.right, 400);
+        assert_eq!(miller_layout(400, 0).ancestors, 0);
+    }
+
+    #[test]
+    fn narrow_panels_keep_only_the_current_folder() {
+        assert_eq!(miller_layout(40, 5), MillerLayout { ancestors: 1, ancestor_width: 16, active: 24, right: 0 });
+        assert_eq!(miller_layout(30, 5), MillerLayout { ancestors: 0, ancestor_width: 16, active: 30, right: 0 });
+        assert_eq!(miller_layout(10, 5).active, 10);
+        assert_eq!(miller_layout(0, 5).active, 0);
     }
 }

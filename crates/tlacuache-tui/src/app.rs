@@ -21,7 +21,7 @@ use crate::ui::dialogs::{ConfirmAction, Dialog, DialogOutcome, InputPurpose, Tex
 use crate::ui::ops_panel::{self, OpsEvent, OpsPanel};
 use crate::ui::sidebar::Sidebar;
 use crate::ui::tab_page::count_label;
-use crate::ui::tab_page::{PathBarResult, TabPage};
+use crate::ui::tab_page::{ClickTarget, PathBarResult, TabPage};
 use crate::ui::terminal::EmbeddedTerminal;
 
 /// Narrowest sidebar, in columns
@@ -881,7 +881,26 @@ impl App {
 
         if areas.list.contains(position) {
             let tab = panel.active_tab_mut();
-            let Some(row) = tab.row_at(areas.list, y) else { return };
+            let row = match tab.click_target(x, y) {
+                Some(ClickTarget::Entry(row)) => row,
+                Some(ClickTarget::Folder(dir)) => {
+                    let result = tab.navigate_to(dir);
+                    self.last_click = None;
+                    if let Err(e) = result {
+                        self.set_status(e.to_string());
+                    }
+                    return;
+                }
+                Some(ClickTarget::OpenSelected) => {
+                    let result = tab.open_selected();
+                    self.last_click = None;
+                    if let Err(e) = result {
+                        self.set_status(e.to_string());
+                    }
+                    return;
+                }
+                None => return,
+            };
             tab.select_index(row);
             let now = std::time::Instant::now();
             let double = self
@@ -1073,7 +1092,8 @@ pub struct Panel {
 impl Panel {
     /// Create a new panel with an initial tab at the given path
     pub fn new(initial_path: PathBuf, view_mode: ViewMode) -> Result<Self> {
-        let tab = TabPage::new(initial_path);
+        let mut tab = TabPage::new(initial_path);
+        tab.view_mode = view_mode;
         Ok(Self {
             tabs: vec![tab],
             active_tab_index: 0,
@@ -1159,6 +1179,7 @@ impl Panel {
     pub fn new_tab(&mut self, show_hidden: bool) {
         let current_path = self.active_tab().current_path.clone();
         let mut tab = TabPage::new(current_path);
+        tab.view_mode = self.active_tab().view_mode;
         if show_hidden {
             let _ = tab.refresh(true);
         }
@@ -1961,9 +1982,77 @@ mod tests {
         assert_eq!(app.focus, FocusArea::LeftPanel);
     }
 
+    /// Use `mode` in every tab of both panels
+    fn set_view_everywhere(app: &mut App, mode: ViewMode) {
+        for panel in std::iter::once(&mut app.left_panel).chain(app.right_panel.as_mut()) {
+            for tab in &mut panel.tabs {
+                tab.view_mode = mode;
+            }
+        }
+    }
+
+    #[test]
+    fn default_view_comes_from_config_and_new_tabs_inherit_the_mode() {
+        let (app, _dir) = app_with(&[]);
+        assert_eq!(app.left_panel.active_tab().view_mode, ViewMode::Columns);
+        let (mut app, _dir) = app_with(&[]);
+        press(&mut app, KeyCode::Char('3'), KeyModifiers::CONTROL);
+        press(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL);
+        assert_eq!(app.left_panel.active_tab().view_mode, ViewMode::Icons);
+    }
+
+    #[test]
+    fn miller_view_clicks_and_arrows() {
+        let (mut app, dir) = app_with(&[]);
+        draw(&mut app);
+        // Left panel 22..61: one ancestor column (23..39) and the current folder (39..60),
+        // with entries from y = 3 (no header): carpeta, nota.txt
+        click(&mut app, 45, 4);
+        assert_eq!(app.active_panel().active_tab().selected_entry().unwrap().name, "nota.txt");
+        click(&mut app, 45, 3);
+        click(&mut app, 45, 3);
+        assert_eq!(app.active_panel().active_tab().current_path, dir.path().join("sub/carpeta"));
+        // Clicking an ancestor column opens that folder
+        draw(&mut app);
+        click(&mut app, 25, 3);
+        assert_eq!(app.active_panel().active_tab().current_path, dir.path().join("sub"));
+        // ← goes up keeping the folder selected, → enters it
+        press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+        assert_eq!(app.active_panel().active_tab().current_path, dir.path());
+        assert_eq!(app.active_panel().active_tab().selected_entry().unwrap().name, "sub");
+        press(&mut app, KeyCode::Right, KeyModifiers::NONE);
+        assert_eq!(app.active_panel().active_tab().current_path, dir.path().join("sub"));
+    }
+
+    #[test]
+    fn icons_view_clicks_and_arrows() {
+        let (mut app, dir) = app_with(&[]);
+        for name in ["b", "c", "d"] {
+            std::fs::write(dir.path().join("sub").join(name), "").unwrap();
+        }
+        app.refresh_all();
+        set_view_everywhere(&mut app, ViewMode::Icons);
+        draw(&mut app);
+        // 37 columns → 2 cells of 16 per row: [carpeta b] [c d] [nota.txt]
+        click(&mut app, 23 + 17, 4);
+        assert_eq!(app.active_panel().active_tab().selected_index, 1);
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(app.active_panel().active_tab().selected_index, 3);
+        press(&mut app, KeyCode::Left, KeyModifiers::NONE);
+        assert_eq!(app.active_panel().active_tab().selected_index, 2);
+        press(&mut app, KeyCode::Down, KeyModifiers::NONE);
+        assert_eq!(app.active_panel().active_tab().selected_entry().unwrap().name, "nota.txt");
+        // Double click on the folder cell opens it
+        draw(&mut app);
+        click(&mut app, 24, 3);
+        click(&mut app, 24, 3);
+        assert_eq!(app.active_panel().active_tab().current_path, dir.path().join("sub/carpeta"));
+    }
+
     #[test]
     fn click_focuses_panel_selects_row_and_double_click_opens() {
         let (mut app, dir) = app_with(&[]);
+        set_view_everywhere(&mut app, ViewMode::List);
         draw(&mut app);
         click(&mut app, 70, 5);
         assert_eq!(app.focus, FocusArea::RightPanel);

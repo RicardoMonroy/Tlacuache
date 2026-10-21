@@ -158,9 +158,10 @@ impl Action {
             SidebarWider => vec![Key::new(KeyName::Right, false, true, true)],
             TogglePreview => vec![k(KeyName::Space)],
             ToggleHidden => vec![ctrl('h'), alt(KeyName::Char('.'))],
-            ViewColumns => vec![ctrl('1')],
-            ViewList => vec![ctrl('2')],
-            ViewIcons => vec![ctrl('3')],
+            // Alt+digit as well: most terminals can't send Ctrl+1/2/3
+            ViewColumns => vec![ctrl('1'), alt(KeyName::Char('1'))],
+            ViewList => vec![ctrl('2'), alt(KeyName::Char('2'))],
+            ViewIcons => vec![ctrl('3'), alt(KeyName::Char('3'))],
             SwitchPanel => vec![k(KeyName::Tab)],
             FocusLeftPanel => vec![alt(KeyName::Char('l'))],
             FocusRightPanel => vec![alt(KeyName::Char('r'))],
