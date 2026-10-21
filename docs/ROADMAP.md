@@ -65,7 +65,7 @@
   - [ ] Deshacer con operación inversa
 - [ ] Mejoras en terminal:
   - [x] Integración automática de shell (osc 7) para bash, zsh, fish
-  - [ ] Indicador de desincronización visual
+  - [x] Indicador de desincronización visual ([↺])
   - [ ] Soporte para arrastrar-soltar de panel a terminal (pega ruta escapada)
 
 ## v0.3 — Productividad y integración profunda
