@@ -10,6 +10,7 @@ use ratatui::{
 use std::path::PathBuf;
 
 use tlacuache_tui_core::config::{expand_home, FavoriteGroup};
+use tlacuache_tui_core::fs::{format_bytes, mounted_volumes, usage_bar, UsageLevel, Volume};
 use tlacuache_tui_core::theme::Theme;
 
 use crate::ui::theme::{color, fg};
@@ -34,6 +35,8 @@ pub struct Sidebar {
     places: Vec<SidebarEntry>,
     /// Device entries
     devices: Vec<SidebarEntry>,
+    /// Volumes behind `devices`, same order
+    volumes: Vec<Volume>,
     /// Favorites from every group, flattened
     favorites: Vec<SidebarEntry>,
     /// Whether sidebar is focused
@@ -49,6 +52,7 @@ impl Sidebar {
             list_state: ListState::default().with_selected(Some(0)),
             places: Vec::new(),
             devices: Vec::new(),
+            volumes: Vec::new(),
             favorites: Vec::new(),
             focused: false,
         };
@@ -143,52 +147,24 @@ impl Sidebar {
         }
     }
 
-    /// Load devices (mounted filesystems)
+    /// Load devices (mounted filesystems) with their sizes; called on load
+    /// and refresh, never per frame
     fn load_devices(&mut self) {
-        self.devices.clear();
-        
-        // Root filesystem
-        self.devices.push(SidebarEntry {
-            name: "Sistema".to_string(),
-            path: PathBuf::from("/"),
-            icon: "",
-            entry_type: SidebarEntryType::Device,
-        });
-        
-        // Read mounted filesystems from /proc/mounts
-        if let Ok(content) = std::fs::read_to_string("/proc/self/mountinfo") {
-            for line in content.lines() {
-                let parts: Vec<&str> = line.split_whitespace().collect();
-                if parts.len() >= 5 {
-                    let mount_point = parts[4];
-                    let fs_type = parts[parts.len() - 1];
-                    
-                    // Skip virtual filesystems
-                    let skip_fs = ["proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "cgroup", "cgroup2", "pstore", "bpf", "tracefs", "securityfs", "configfs", "debugfs", "hugetlbfs", "mqueue", "rpc_pipefs", "autofs", "binfmt_misc", "nsfs", "fuse.gvfsd-fuse", "fuse.portal"];
-                    if skip_fs.contains(&fs_type) {
-                        continue;
-                    }
-                    
-                    let path = PathBuf::from(mount_point);
-                    if path == PathBuf::from("/") {
-                        continue; // Already added as "Sistema"
-                    }
-                    
-                    // Get display name from mount point
-                    let name = path.file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or(mount_point)
-                        .to_string();
-                    
-                    self.devices.push(SidebarEntry {
-                        name,
-                        path,
-                        icon: "",
-                        entry_type: SidebarEntryType::Device,
-                    });
-                }
-            }
+        self.volumes = mounted_volumes();
+        self.devices = self
+            .volumes
+            .iter()
+            .map(|v| SidebarEntry { name: v.display_name(), path: v.mount_point.clone(), icon: "", entry_type: SidebarEntryType::Device })
+            .collect();
+        if self.current_section == SidebarSection::Devices {
+            self.selected_index = self.selected_index.min(self.devices.len().saturating_sub(1));
+            self.list_state.select(Some(self.selected_index));
         }
+    }
+
+    /// Re-read the drives and their sizes (Ctrl+R)
+    pub fn refresh_devices(&mut self) {
+        self.load_devices();
     }
 
     /// Set favorite groups (paths may start with `~`)
@@ -350,6 +326,9 @@ impl Sidebar {
         };
         self.selected_index = 0;
         self.list_state.select(Some(0));
+        if self.current_section == SidebarSection::Devices {
+            self.load_devices();
+        }
     }
 
     /// Switch to next section
@@ -361,6 +340,9 @@ impl Sidebar {
         };
         self.selected_index = 0;
         self.list_state.select(Some(0));
+        if self.current_section == SidebarSection::Devices {
+            self.load_devices();
+        }
     }
 
     /// Set focus state
@@ -384,19 +366,41 @@ impl Sidebar {
             SidebarSection::Favorites => self.favorites.clone(),
         };
         
-        let items: Vec<ListItem> = entries.iter().map(|entry| {
+        // Inner width minus the highlight symbol column reserved on every row
+        let row_width = area.width.saturating_sub(4) as usize;
+        // Same bar width on every row so the bars line up
+        let widest_name = entries.iter().map(|e| Line::from(format!("{} {}", e.icon, e.name)).width()).max().unwrap_or(0);
+        let bar_width = row_width.saturating_sub(widest_name + 1);
+        let items: Vec<ListItem> = entries.iter().enumerate().map(|(i, entry)| {
             let style = if self.focused {
                 fg(theme.sidebar.foreground)
             } else {
                 fg(theme.sidebar.foreground_inactive)
             };
             
-            let line = Line::from(vec![
+            let mut spans = vec![
                 Span::styled(format!("{} ", entry.icon), style),
-                Span::styled(&entry.name, style),
-            ]);
+                Span::styled(entry.name.clone(), style),
+            ];
+            let usage = (self.current_section == SidebarSection::Devices)
+                .then(|| self.volumes.get(i).and_then(Volume::usage_percent))
+                .flatten();
+            if let Some(percent) = usage {
+                let used = Line::from(spans.clone()).width();
+                let bar = usage_bar(percent, bar_width);
+                if !bar.is_empty() {
+                    let bar_style = match UsageLevel::from_percent(percent) {
+                        UsageLevel::Normal => style,
+                        UsageLevel::Warning => fg(theme.colors.warning),
+                        UsageLevel::Critical => fg(theme.colors.error),
+                    };
+                    let pad = row_width.saturating_sub(used + bar.chars().count());
+                    spans.push(Span::raw(" ".repeat(pad)));
+                    spans.push(Span::styled(bar, bar_style));
+                }
+            }
             
-            ListItem::new(line)
+            ListItem::new(Line::from(spans))
         }).collect();
         
         let title = self.section_title();
@@ -415,7 +419,15 @@ impl Sidebar {
 
         let status_text = match self.current_section {
             SidebarSection::Places => format!(" {} lugares ", self.places.len()),
-            SidebarSection::Devices => format!(" {} unidades ", self.devices.len()),
+            SidebarSection::Devices => match self.volumes.get(self.selected_index) {
+                Some(Volume { total_space: Some(total), available_space: Some(free), fs_type, .. }) => format!(
+                    " {} libre de {} · {} ",
+                    format_bytes(*free),
+                    format_bytes(*total),
+                    fs_type.as_deref().unwrap_or("?")
+                ),
+                _ => format!(" {} unidades ", self.devices.len()),
+            },
             SidebarSection::Favorites => format!(" {} favoritos ", self.favorites.len()),
         };
 
