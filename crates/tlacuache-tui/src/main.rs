@@ -14,7 +14,8 @@ use tlacuache_tui::{
     event_handler::{EventHandler, AppEvent, process_event},
     init_terminal, restore_terminal,
 };
-use tlacuache_tui_core::{config::{Config, DEFAULT_CONFIG_TOML}, keymap::KeyMap, theme::Theme};
+use tlacuache_tui::settings::Settings;
+use tlacuache_tui_core::config::{Config, DEFAULT_CONFIG_TOML};
 
 /// Gestor de archivos para la terminal
 #[derive(Parser)]
@@ -33,24 +34,6 @@ struct Args {
     dir: Option<PathBuf>,
 }
 
-/// Load the configuration, its keymap and its theme; on errors use the
-/// defaults and return warnings for the status bar
-fn load_config(path: Option<&PathBuf>) -> (Config, KeyMap, Theme, Vec<String>) {
-    let result = match path {
-        Some(path) => Config::load_from(path),
-        None => Config::load(),
-    };
-    let (config, mut warnings) = match result {
-        Ok(config) => (config, Vec::new()),
-        Err(e) => (Config::default(), vec![format!("{} — se usan los valores por defecto", e)]),
-    };
-    let (keymap, key_warnings) = KeyMap::from_config(&config.keys);
-    warnings.extend(key_warnings);
-    let (theme, theme_warning) = Theme::load(config.effective_theme());
-    warnings.extend(theme_warning);
-    (config, keymap, theme, warnings)
-}
-
 fn main() -> Result<()> {
     let args = Args::parse();
     if args.print_default_config {
@@ -63,15 +46,21 @@ fn main() -> Result<()> {
         Some(dir) => Some(dir.canonicalize().unwrap_or_else(|_| dir.clone())),
         None => None,
     };
-    let (config, keymap, theme, warnings) = load_config(args.config.as_ref());
+    // On errors use the defaults and say why in the status bar
+    let settings = Settings::load(args.config.as_deref()).unwrap_or_else(|e| {
+        let mut settings = Settings::from_config(Config::default());
+        settings.warnings.insert(0, format!("{} — se usan los valores por defecto", e));
+        settings
+    });
+    let config_path = args.config.clone().or_else(|| Config::config_path().ok());
 
     // Initialize logging
     tracing_subscriber::fmt::init();
 
     // Setup terminal
-    let mut terminal = init_terminal(config.general.mouse)?;
+    let mut terminal = init_terminal(settings.config.general.mouse)?;
     // Restore the terminal even when the app ends with an error
-    let result = run(&mut terminal, config, keymap, theme, start_dir, warnings);
+    let result = run(&mut terminal, settings, config_path, start_dir);
     restore_terminal(&mut terminal)?;
     result
 }
@@ -79,18 +68,20 @@ fn main() -> Result<()> {
 /// Run the app until it quits
 fn run(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
-    config: Config,
-    keymap: KeyMap,
-    theme: Theme,
+    settings: Settings,
+    config_path: Option<PathBuf>,
     start_dir: Option<PathBuf>,
-    warnings: Vec<String>,
 ) -> Result<()> {
     // Create event channel
     let (event_tx, mut event_rx) = mpsc::unbounded_channel();
 
     // Create app
+    let Settings { config, keymap, theme, warnings } = settings;
     let mut app = App::new(config, keymap, start_dir, event_tx.clone())?;
     app.theme = theme;
+    if let Some(path) = config_path {
+        app.watch_config(path);
+    }
     if !warnings.is_empty() {
         app.set_status_for(warnings.join(" · "), std::time::Duration::from_secs(10));
     }
