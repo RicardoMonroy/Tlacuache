@@ -17,6 +17,7 @@ use crate::event_handler::AppEvent;
 use crate::keys;
 use crate::layout::{calculate_layout, panel_areas, panel_render_options, tab_at, FocusArea, LayoutResult};
 use crate::ui::help::HelpView;
+use crate::settings::{ConfigWatch, Settings};
 use crate::ui::dialogs::{ConfirmAction, Dialog, DialogOutcome, InputPurpose, TextInput};
 use crate::ui::ops_panel::{self, OpsEvent, OpsPanel};
 use crate::ui::sidebar::Sidebar;
@@ -33,6 +34,14 @@ const SIDEBAR_STEP: u16 = 2;
 const WHEEL_STEP: isize = 3;
 /// Longest gap between the clicks of a double click
 const DOUBLE_CLICK_TIME: std::time::Duration = std::time::Duration::from_millis(400);
+
+/// Where the config puts the preview
+fn preview_position(config: &Config) -> crate::layout::PreviewPosition {
+    match config.preview.position {
+        tlacuache_tui_core::config::PreviewPosition::Bottom => crate::layout::PreviewPosition::Bottom,
+        tlacuache_tui_core::config::PreviewPosition::Right => crate::layout::PreviewPosition::Right,
+    }
+}
 
 /// Default time a status message stays visible
 const STATUS_DURATION: std::time::Duration = std::time::Duration::from_secs(3);
@@ -98,6 +107,8 @@ pub struct App {
     sidebar_drag: Option<i32>,
     /// Last click on a file list (time, panel, entry), to detect double clicks
     last_click: Option<(std::time::Instant, usize, usize)>,
+    /// Reloads the config file when it changes (set by `watch_config`)
+    config_watch: Option<ConfigWatch>,
 }
 
 impl App {
@@ -127,10 +138,7 @@ impl App {
         let mut sidebar = Sidebar::new();
         sidebar.set_favorites(&config.favorites);
 
-        let preview_position = match config.preview.position {
-            tlacuache_tui_core::config::PreviewPosition::Bottom => crate::layout::PreviewPosition::Bottom,
-            tlacuache_tui_core::config::PreviewPosition::Right => crate::layout::PreviewPosition::Right,
-        };
+        let preview_position = preview_position(&config);
 
         Ok(Self {
             config,
@@ -162,7 +170,73 @@ impl App {
             modal_area: None,
             sidebar_drag: None,
             last_click: None,
+            config_watch: None,
         })
+    }
+
+    /// Reload the settings whenever `config_path` (or the active user theme
+    /// file) changes on disk
+    pub fn watch_config(&mut self, config_path: PathBuf) {
+        self.config_watch = Some(ConfigWatch::new(config_path, self.config.effective_theme()));
+    }
+
+    fn reload_config_if_changed(&mut self) {
+        let theme_name = self.config.effective_theme().to_string();
+        let Some(watch) = self.config_watch.as_mut() else { return };
+        if !watch.changed(&theme_name) {
+            return;
+        }
+        let path = watch.config_path().to_path_buf();
+        match Settings::load(Some(&path)) {
+            Ok(settings) => self.apply_settings(settings),
+            Err(e) => self.set_status_for(
+                format!("{} — se conserva la configuración anterior", e),
+                std::time::Duration::from_secs(10),
+            ),
+        }
+    }
+
+    /// Apply reloaded settings. Hidden files, dual pane and sidebar width only
+    /// change if their value in the file changed, so session toggles survive.
+    pub fn apply_settings(&mut self, settings: Settings) {
+        let Settings { config, keymap, theme, warnings } = settings;
+        let old = std::mem::replace(&mut self.config, config);
+        let (old_general, general) = (&old.general, self.config.general.clone());
+        self.keymap = keymap;
+        self.theme = theme;
+        self.sidebar.set_favorites(&self.config.favorites);
+        self.preview_position = preview_position(&self.config);
+
+        if general.show_hidden != old_general.show_hidden && general.show_hidden != self.show_hidden {
+            self.show_hidden = general.show_hidden;
+            self.refresh_all();
+        }
+        if general.dual_pane != old_general.dual_pane && general.dual_pane != self.dual_pane {
+            self.toggle_dual_pane();
+        }
+        if general.sidebar_width != old_general.sidebar_width {
+            self.set_sidebar_width(general.sidebar_width as i32);
+        }
+        if general.mouse != old_general.mouse {
+            use crossterm::event::{DisableMouseCapture, EnableMouseCapture};
+            let mut stdout = std::io::stdout();
+            let _ = if general.mouse {
+                crossterm::execute!(stdout, EnableMouseCapture)
+            } else {
+                crossterm::execute!(stdout, DisableMouseCapture)
+            };
+        }
+        if let Some(watch) = self.config_watch.as_mut() {
+            watch.reset(self.config.effective_theme());
+        }
+
+        let mut message = "Configuración recargada".to_string();
+        for warning in &warnings {
+            message.push_str(" · ");
+            message.push_str(warning);
+        }
+        let duration = if warnings.is_empty() { STATUS_DURATION } else { std::time::Duration::from_secs(10) };
+        self.set_status_for(message, duration);
     }
 
     /// Get the currently active panel
@@ -1011,6 +1085,7 @@ impl App {
 
     /// Handle application update (called each frame)
     pub fn update(&mut self) -> Result<()> {
+        self.reload_config_if_changed();
         self.poll_delete_size();
         self.poll_operations();
         self.update_status();
@@ -1992,6 +2067,69 @@ mod tests {
                 tab.view_mode = mode;
             }
         }
+    }
+
+    /// Write `text` to `path` with an mtime in the future, so the watch sees it
+    /// change even within the same second
+    fn write_config(path: &std::path::Path, text: &str, seconds_ahead: u64) {
+        std::fs::write(path, text).unwrap();
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(seconds_ahead);
+        std::fs::File::options().write(true).open(path).unwrap().set_modified(later).unwrap();
+    }
+
+    fn check_config(app: &mut App) {
+        app.config_watch.as_mut().unwrap().force_check();
+        app.update().unwrap();
+    }
+
+    #[test]
+    fn config_reload_applies_keys_and_theme_and_keeps_old_config_on_errors() {
+        let (mut app, _dir) = app_with(&[]);
+        let cfg = tempfile::tempdir().unwrap();
+        let path = cfg.path().join("config.toml");
+        write_config(&path, "", 1);
+        app.watch_config(path.clone());
+
+        write_config(&path, "[keys]\nnew_tab = \"Ctrl+N\"\n[theme]\nname = \"claro\"\n", 2);
+        check_config(&mut app);
+        assert_eq!(app.status_message.as_deref(), Some("Configuración recargada"));
+        assert_eq!(app.theme.name, "claro");
+        press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+        assert_eq!(app.left_panel.tabs.len(), 2);
+
+        // A broken file keeps everything as it was
+        write_config(&path, "[keys\n", 3);
+        check_config(&mut app);
+        assert!(app.status_message.as_deref().unwrap().contains("se conserva la configuración anterior"));
+        assert_eq!(app.theme.name, "claro");
+        press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
+        assert_eq!(app.left_panel.tabs.len(), 3);
+    }
+
+    #[test]
+    fn config_reload_changes_hidden_files_only_when_the_file_changes_it() {
+        let (mut app, _dir) = app_with(&[]);
+        let cfg = tempfile::tempdir().unwrap();
+        let path = cfg.path().join("config.toml");
+        write_config(&path, "", 1);
+        app.watch_config(path.clone());
+
+        // The user shows hidden files during the session…
+        app.toggle_hidden();
+        assert!(app.show_hidden);
+        // …an unrelated edit must not hide them again
+        write_config(&path, "[general]\nconfirm_trash = true\n", 2);
+        check_config(&mut app);
+        assert!(app.config.general.confirm_trash);
+        assert!(app.show_hidden);
+        // Changing show_hidden in the file does apply
+        write_config(&path, "[general]\nshow_hidden = true\n", 3);
+        check_config(&mut app);
+        app.toggle_hidden();
+        write_config(&path, "[general]\nshow_hidden = false\n", 4);
+        app.toggle_hidden();
+        check_config(&mut app);
+        assert!(!app.show_hidden);
     }
 
     #[test]
