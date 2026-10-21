@@ -14,7 +14,7 @@ use tlacuache_tui::{
     event_handler::{EventHandler, AppEvent, process_event},
     init_terminal, restore_terminal,
 };
-use tlacuache_tui_core::{config::Config, keymap::KeyMap};
+use tlacuache_tui_core::{config::Config, keymap::KeyMap, theme::Theme};
 
 /// Gestor de archivos para la terminal
 #[derive(Parser)]
@@ -29,9 +29,9 @@ struct Args {
     dir: Option<PathBuf>,
 }
 
-/// Load the configuration and its keymap; on errors use the defaults and
-/// return warnings for the status bar
-fn load_config(path: Option<&PathBuf>) -> (Config, KeyMap, Vec<String>) {
+/// Load the configuration, its keymap and its theme; on errors use the
+/// defaults and return warnings for the status bar
+fn load_config(path: Option<&PathBuf>) -> (Config, KeyMap, Theme, Vec<String>) {
     let result = match path {
         Some(path) => Config::load_from(path),
         None => Config::load(),
@@ -42,7 +42,9 @@ fn load_config(path: Option<&PathBuf>) -> (Config, KeyMap, Vec<String>) {
     };
     let (keymap, key_warnings) = KeyMap::from_config(&config.keys);
     warnings.extend(key_warnings);
-    (config, keymap, warnings)
+    let (theme, theme_warning) = Theme::load(config.effective_theme());
+    warnings.extend(theme_warning);
+    (config, keymap, theme, warnings)
 }
 
 fn main() -> Result<()> {
@@ -53,7 +55,7 @@ fn main() -> Result<()> {
         Some(dir) => Some(dir.canonicalize().unwrap_or_else(|_| dir.clone())),
         None => None,
     };
-    let (config, keymap, warnings) = load_config(args.config.as_ref());
+    let (config, keymap, theme, warnings) = load_config(args.config.as_ref());
 
     // Initialize logging
     tracing_subscriber::fmt::init();
@@ -61,7 +63,7 @@ fn main() -> Result<()> {
     // Setup terminal
     let mut terminal = init_terminal(config.general.mouse)?;
     // Restore the terminal even when the app ends with an error
-    let result = run(&mut terminal, config, keymap, start_dir, warnings);
+    let result = run(&mut terminal, config, keymap, theme, start_dir, warnings);
     restore_terminal(&mut terminal)?;
     result
 }
@@ -71,6 +73,7 @@ fn run(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     config: Config,
     keymap: KeyMap,
+    theme: Theme,
     start_dir: Option<PathBuf>,
     warnings: Vec<String>,
 ) -> Result<()> {
@@ -79,6 +82,7 @@ fn run(
 
     // Create app
     let mut app = App::new(config, keymap, start_dir, event_tx.clone())?;
+    app.theme = theme;
     if !warnings.is_empty() {
         app.set_status_for(warnings.join(" · "), std::time::Duration::from_secs(10));
     }

@@ -2,7 +2,7 @@ use anyhow::Result;
 use crossterm::event::{KeyEvent, KeyCode, KeyModifiers};
 use ratatui::{
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, ListState},
     Frame,
@@ -10,6 +10,9 @@ use ratatui::{
 use std::path::PathBuf;
 
 use tlacuache_tui_core::config::{expand_home, FavoriteGroup};
+use tlacuache_tui_core::theme::Theme;
+
+use crate::ui::theme::{color, fg};
 
 /// Sidebar section types
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -371,7 +374,7 @@ impl Sidebar {
     }
 
     /// Render the sidebar
-    pub fn render(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+    pub fn render(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme) {
         self.focused = focused;
         
         // Clone entries to avoid borrow checker issues
@@ -383,9 +386,9 @@ impl Sidebar {
         
         let items: Vec<ListItem> = entries.iter().map(|entry| {
             let style = if self.focused {
-                Style::default().fg(Color::White)
+                fg(theme.sidebar.foreground)
             } else {
-                Style::default().fg(Color::DarkGray)
+                fg(theme.sidebar.foreground_inactive)
             };
             
             let line = Line::from(vec![
@@ -398,16 +401,17 @@ impl Sidebar {
         
         let title = self.section_title();
         
-        let border_style = if focused {
-            Style::default().fg(Color::Cyan)
+        let (border_style, background) = if focused {
+            (fg(theme.border_focus()), theme.sidebar.background)
         } else {
-            Style::default().fg(Color::DarkGray)
+            (fg(theme.border_normal()), theme.sidebar.background_inactive)
         };
         let highlight = if focused {
-            Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)
+            fg(theme.background).bg(color(theme.accent)).add_modifier(Modifier::BOLD)
         } else {
-            Style::default().bg(Color::DarkGray)
+            fg(theme.selection.foreground).bg(color(theme.selection.background))
         };
+        let dim = fg(theme.foreground_inactive);
 
         let status_text = match self.current_section {
             SidebarSection::Places => format!(" {} lugares ", self.places.len()),
@@ -419,11 +423,12 @@ impl Sidebar {
             .block(
                 Block::default()
                     .title(Line::from(vec![
-                        Span::styled(" ‹", Style::default().fg(Color::DarkGray)),
+                        Span::styled(" ‹", dim),
                         Span::raw(title),
-                        Span::styled("› ", Style::default().fg(Color::DarkGray)),
+                        Span::styled("› ", dim),
                     ]))
-                    .title_bottom(Line::from(Span::styled(status_text, Style::default().fg(Color::DarkGray))))
+                    .title_bottom(Line::from(Span::styled(status_text, dim)))
+                    .style(Style::default().bg(color(background)))
                     .borders(Borders::ALL)
                     .border_style(border_style),
             )

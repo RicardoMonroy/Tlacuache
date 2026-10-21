@@ -43,6 +43,8 @@ pub struct App {
     pub config: Config,
     /// Keys for each action (defaults + `[keys]` of the config)
     pub keymap: KeyMap,
+    /// Colors used by every render function (nord until `main` loads the configured one)
+    pub theme: tlacuache_tui_core::theme::Theme,
     /// Left panel (always present)
     pub left_panel: Panel,
     /// Right panel (kept while hidden so its tabs survive F3)
@@ -148,6 +150,7 @@ impl App {
             size: Rect::default(),
             show_hidden,
             status_message: None,
+            theme: Default::default(),
             status_timestamp: None,
             status_duration: STATUS_DURATION,
             dialog: None,
@@ -1265,6 +1268,23 @@ mod tests {
         terminal.draw(|frame| app.render(frame)).unwrap();
     }
 
+    #[test]
+    fn render_uses_theme_colors() {
+        use crate::ui::theme::color;
+        let (mut app, _dir) = app_with(&[]);
+        let (theme, warning) = tlacuache_tui_core::theme::Theme::load_from("claro", None);
+        assert_eq!(warning, None);
+        app.theme = theme;
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|frame| app.render(frame)).unwrap();
+        let buffer = terminal.backend().buffer();
+        let theme = &app.theme;
+        // Focused left panel border, base background and no leftover fixed colors
+        assert!(buffer.content.iter().any(|c| c.symbol() == "┌" && c.fg == color(theme.border_focus())));
+        assert_eq!(buffer[(50, 20)].bg, color(theme.background));
+        assert!(buffer.content.iter().all(|c| c.fg != ratatui::style::Color::Cyan && c.bg != ratatui::style::Color::Cyan));
+    }
+
     fn mouse(app: &mut App, kind: crossterm::event::MouseEventKind, column: u16, row: u16) {
         let event = MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE };
         app.handle_mouse_event(event).unwrap();
@@ -1393,7 +1413,7 @@ mod tests {
             buffer
                 .content
                 .iter()
-                .any(|cell| cell.symbol() == "↺" && cell.fg == ratatui::style::Color::Yellow)
+                .any(|cell| cell.symbol() == "↺" && cell.fg == crate::ui::theme::color(app.theme.colors.warning))
         );
         // Repeated updates must leave the cd pending while sleep owns the foreground.
         let start = std::time::Instant::now();

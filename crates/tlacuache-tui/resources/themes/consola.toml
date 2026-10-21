@@ -1,0 +1,57 @@
+# Consola — terminales clásicos de los 80s. Solo colores ANSI con nombre,
+# así se ve bien en terminales de 16 colores.
+name = "consola"
+label = "Consola"
+
+background = "black"
+foreground = "green"
+foreground_inactive = "darkgray"
+accent = "cyan"
+accent_inactive = "blue"
+
+[colors]
+success = "lightgreen"
+warning = "yellow"
+error = "red"
+
+[selection]
+background = "darkgray"
+foreground = "white"
+
+[focus]
+background = "blue"
+foreground = "white"
+
+[header]
+background = "black"
+foreground = "green"
+
+[sidebar]
+background = "black"
+foreground = "green"
+background_inactive = "black"
+foreground_inactive = "darkgray"
+
+[status_bar]
+background = "black"
+foreground = "green"
+
+[dialog]
+background = "black"
+foreground = "green"
+border = { color = "cyan" }
+
+[files]
+directory = "lightblue"
+symlink = "cyan"
+marked = "yellow"
+
+[age]
+now = "lightgreen"
+minute = "green"
+hour = "lightyellow"
+day = "yellow"
+week = "lightmagenta"
+month = "magenta"
+year = "cyan"
+old = "darkgray"

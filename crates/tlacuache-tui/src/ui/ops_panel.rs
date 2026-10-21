@@ -4,12 +4,15 @@ use std::collections::VecDeque;
 
 use ratatui::{
     layout::{Constraint, Direction, Layout, Rect},
-    style::{Color, Style},
+    style::Style,
     text::{Line, Span},
     widgets::{Gauge, Paragraph},
     Frame,
 };
 use tlacuache_tui_core::fs::ops_runner::{self, OpHandle, OpReport, OpRequest, RunnerEvent};
+use tlacuache_tui_core::theme::Theme;
+
+use crate::ui::theme::{color, fg};
 use tlacuache_tui_core::ops::{ConflictInfo, ConflictResolution, OperationProgress};
 
 use crate::ui::tab_page::count_label;
@@ -100,7 +103,7 @@ impl OpsPanel {
     }
 
     /// Draw the progress line of the running operation
-    pub fn render(&self, frame: &mut Frame, area: Rect) {
+    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
         let Some(op) = &self.running else { return };
         let p = &op.progress;
         let verb = if op.cancelling {
@@ -141,12 +144,13 @@ impl OpsPanel {
             .constraints([Constraint::Percentage(35), Constraint::Min(0)])
             .split(area);
         let gauge = Gauge::default()
-            .gauge_style(Style::default().fg(Color::Cyan).bg(Color::Black))
+            .gauge_style(fg(theme.accent).bg(color(theme.selection.background)))
             .ratio(ratio)
             .label(format!("{:.0}% {}", ratio * 100.0, current));
         frame.render_widget(gauge, columns[0]);
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(info, Style::default().fg(Color::Gray)))),
+            Paragraph::new(Line::from(Span::styled(info, fg(theme.status_bar.foreground))))
+                .style(Style::default().bg(color(theme.status_bar.background))),
             columns[1],
         );
     }

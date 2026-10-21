@@ -1,11 +1,13 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Tabs};
 use ratatui::Frame;
 
 use crate::app::{App, Panel};
+use crate::ui::theme::{color, fg, pair};
 use tlacuache_tui_core::keymap::Action;
+use tlacuache_tui_core::theme::Theme;
 
 /// Preview position relative to panel content
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,45 +230,48 @@ pub fn panel_areas(panel: &Panel, area: Rect, opts: PanelRenderOptions) -> Panel
 pub fn render_layout(app: &mut App, frame: &mut Frame) {
     let area = frame.area();
     let layout = calculate_layout(app, area);
+    let theme = &app.theme;
+    frame.render_widget(Block::default().style(fg(theme.foreground).bg(color(theme.background))), area);
 
     render_header(app, frame, layout.header);
 
     if let Some(sidebar_area) = layout.sidebar {
-        app.sidebar.render(frame, sidebar_area, app.focus == FocusArea::Sidebar);
+        app.sidebar.render(frame, sidebar_area, app.focus == FocusArea::Sidebar, &app.theme);
     }
 
     let left_options = panel_render_options(app, 0);
     let right_options = panel_render_options(app, 1);
 
-    render_panel(frame, &mut app.left_panel, layout.left_panel, left_options);
+    render_panel(frame, &mut app.left_panel, layout.left_panel, left_options, &app.theme);
     if let (Some(right_area), Some(right_panel)) = (layout.right_panel, app.right_panel.as_mut()) {
-        render_panel(frame, right_panel, right_area, right_options);
+        render_panel(frame, right_panel, right_area, right_options, &app.theme);
     }
 
     if let Some(footer) = layout.footer {
-        app.ops.render(frame, footer);
+        app.ops.render(frame, footer, &app.theme);
     }
 
     if let Some(msg) = &app.status_message {
-        render_status_message(frame, area, msg);
+        render_status_message(frame, area, msg, &app.theme);
     }
 
     // The mouse only reaches what is inside the topmost modal
     app.modal_area = None;
     if let Some(help) = app.help.as_mut() {
-        app.modal_area = Some(help.render(frame, area));
+        app.modal_area = Some(help.render(frame, area, &app.theme));
     }
 
     if let Some(dialog) = &app.dialog {
-        app.modal_area = Some(dialog.render(frame, area));
+        app.modal_area = Some(dialog.render(frame, area, &app.theme));
     }
 }
 
 /// Render header bar
 pub fn render_header(app: &App, frame: &mut Frame, area: Rect) {
-    let key = Style::default().fg(Color::Cyan);
-    let text = Style::default().fg(Color::Gray);
-    let sep = Span::styled(" · ", Style::default().fg(Color::DarkGray));
+    let theme = &app.theme;
+    let key = fg(theme.accent);
+    let text = fg(theme.header.foreground);
+    let sep = Span::styled(" · ", fg(theme.foreground_inactive));
     let hints = [
         (Action::Help, "ayuda"),
         (Action::Rename, "renombrar"),
@@ -284,7 +289,7 @@ pub fn render_header(app: &App, frame: &mut Frame, area: Rect) {
     let hints: Vec<(String, &str)> =
         hints.iter().filter_map(|(action, label)| Some((app.key_hint(*action)?, *label))).collect();
     let mut spans = vec![
-        Span::styled(" Tlacuache ", Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD)),
+        Span::styled(" Tlacuache ", fg(theme.background).bg(color(theme.accent)).add_modifier(Modifier::BOLD)),
         Span::raw(" "),
     ];
     for (i, (k, label)) in hints.iter().enumerate() {
@@ -294,52 +299,52 @@ pub fn render_header(app: &App, frame: &mut Frame, area: Rect) {
         spans.push(Span::styled(k.as_str(), key));
         spans.push(Span::styled(format!(" {}", label), text));
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)).style(Style::default().bg(Color::Black)), area);
+    frame.render_widget(Paragraph::new(Line::from(spans)).style(pair(theme.header)), area);
 }
 
 /// Render a panel: one border around tab bar, file list, status line, preview and terminal
-pub fn render_panel(frame: &mut Frame, panel: &mut Panel, area: Rect, opts: PanelRenderOptions) {
-    let border_color = if opts.focused { Color::Cyan } else { Color::DarkGray };
+pub fn render_panel(frame: &mut Frame, panel: &mut Panel, area: Rect, opts: PanelRenderOptions, theme: &Theme) {
+    let border_color = if opts.focused { theme.border_focus() } else { theme.border_normal() };
     let tab = panel.active_tab();
 
     let title = if let (true, Some(input)) = (opts.editing_path, tab.path_input.as_ref()) {
         Line::from(vec![
-            Span::styled(" Ruta: ", Style::default().fg(Color::Yellow)),
-            Span::styled(input.clone(), Style::default().fg(Color::White)),
-            Span::styled("█ ", Style::default().fg(Color::Yellow)),
+            Span::styled(" Ruta: ", fg(theme.accent)),
+            Span::styled(input.clone(), pair(theme.focus)),
+            Span::styled("█ ", fg(theme.accent)),
         ])
     } else {
         let style = if opts.focused {
-            Style::default().fg(Color::White).add_modifier(Modifier::BOLD)
+            fg(theme.foreground).add_modifier(Modifier::BOLD)
         } else {
-            Style::default().fg(Color::Gray)
+            fg(theme.foreground_inactive)
         };
         Line::from(Span::styled(format!(" {} ", tab.display_path()), style))
     };
 
     let block = Block::default()
         .borders(Borders::ALL)
-        .border_style(Style::default().fg(border_color))
+        .border_style(fg(border_color))
         .title(title);
     let areas = panel_areas(panel, area, opts);
     frame.render_widget(block, area);
 
-    render_tab_bar(panel, frame, areas.tab_bar);
+    render_tab_bar(panel, frame, areas.tab_bar, theme);
 
     let tab = panel.active_tab_mut();
-    tab.render_file_list(frame, areas.list, opts.focused);
-    tab.render_status(frame, areas.status);
+    tab.render_file_list(frame, areas.list, opts.focused, theme);
+    tab.render_status(frame, areas.status, theme);
 
-    let separator = Style::default().fg(Color::DarkGray);
+    let separator = fg(theme.border_normal());
     if let Some(preview_area) = areas.preview {
-        render_preview_area(frame, tab, preview_area, opts, separator);
+        render_preview_area(frame, tab, preview_area, opts, separator, theme);
     }
 
     if areas.terminal.height > 0 {
         let title_style = if panel.terminal_desynced {
-            Style::default().fg(Color::Yellow)
+            fg(theme.colors.warning)
         } else if opts.terminal_focused {
-            Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD)
+            fg(theme.accent).add_modifier(Modifier::BOLD)
         } else {
             separator
         };
@@ -369,6 +374,7 @@ fn render_preview_area(
     area: Rect,
     opts: PanelRenderOptions,
     separator: Style,
+    theme: &Theme,
 ) {
     const DETAILS_WIDTH: u16 = 34;
     const DETAILS_HEIGHT: u16 = 6;
@@ -406,7 +412,7 @@ fn render_preview_area(
         .title(Span::styled(" Vista previa ", separator));
     let inner = block.inner(preview_rect);
     frame.render_widget(block, preview_rect);
-    tab.render_preview(frame, inner, opts.max_text_bytes);
+    tab.render_preview(frame, inner, opts.max_text_bytes, theme);
 
     if let Some(details_rect) = details_rect {
         let block = Block::default()
@@ -415,19 +421,19 @@ fn render_preview_area(
             .title(Span::styled(" Detalles ", separator));
         let inner = block.inner(details_rect);
         frame.render_widget(block, details_rect);
-        tab.render_details(frame, inner);
+        tab.render_details(frame, inner, theme);
     }
 }
 
 /// Render the tab strip of a panel (one line, no border)
-fn render_tab_bar(panel: &Panel, frame: &mut Frame, area: Rect) {
+fn render_tab_bar(panel: &Panel, frame: &mut Frame, area: Rect, theme: &Theme) {
     let titles: Vec<Line> = panel.tabs.iter().map(|tab| Line::from(tab_label(&tab.title))).collect();
 
     let tabs = Tabs::new(titles)
         .select(panel.active_tab_index)
-        .style(Style::default().fg(Color::DarkGray))
-        .highlight_style(Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD))
-        .divider(Span::styled("│", Style::default().fg(Color::DarkGray)))
+        .style(fg(theme.foreground_inactive))
+        .highlight_style(fg(theme.accent).add_modifier(Modifier::BOLD))
+        .divider(Span::styled("│", fg(theme.border_normal())))
         .padding("", "");
 
     frame.render_widget(tabs, area);
@@ -457,11 +463,11 @@ pub fn tab_at<'a>(titles: impl IntoIterator<Item = &'a str>, offset: u16) -> Opt
 }
 
 /// Render a transient status message on the last screen line
-pub fn render_status_message(frame: &mut Frame, area: Rect, message: &str) {
+pub fn render_status_message(frame: &mut Frame, area: Rect, message: &str, theme: &Theme) {
     let status_area = Rect::new(area.x, area.bottom().saturating_sub(1), area.width, 1);
     let paragraph = Paragraph::new(Line::from(Span::styled(
         format!(" {} ", message),
-        Style::default().fg(Color::Black).bg(Color::Yellow),
+        fg(theme.background).bg(color(theme.colors.warning)),
     )));
     frame.render_widget(paragraph, status_area);
 }

@@ -16,10 +16,12 @@ use tlacuache_tui_core::{
 };
 
 use crate::ui::preview::PreviewPane;
+use crate::ui::theme::{color, fg, pair};
+use tlacuache_tui_core::theme::Theme;
 
 use ratatui::{
     layout::{Alignment, Constraint, Rect},
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span, Text},
     widgets::{Cell, Paragraph, Row, Table, TableState},
     Frame,
@@ -463,16 +465,16 @@ impl TabPage {
     }
 
     /// Render the file list (no border; the panel draws it)
-    pub fn render_file_list(&mut self, frame: &mut Frame, area: Rect, focused: bool) {
+    pub fn render_file_list(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme) {
         self.page_size = area.height.saturating_sub(2).max(1) as usize;
 
         if self.files.is_empty() {
             let (msg, style) = if let Some(err) = &self.load_error {
-                (format!("No se pudo leer la carpeta: {}", err), Style::default().fg(Color::Red))
+                (format!("No se pudo leer la carpeta: {}", err), fg(theme.colors.error))
             } else if !self.filter_query.is_empty() {
-                (format!("Sin coincidencias para «{}»", self.filter_query), Style::default().fg(Color::DarkGray))
+                (format!("Sin coincidencias para «{}»", self.filter_query), fg(theme.foreground_inactive))
             } else {
-                ("(carpeta vacía)".to_string(), Style::default().fg(Color::DarkGray))
+                ("(carpeta vacía)".to_string(), fg(theme.foreground_inactive))
             };
             frame.render_widget(Paragraph::new(msg).style(style).alignment(Alignment::Center), area);
             return;
@@ -490,11 +492,11 @@ impl TabPage {
                 let is_dir = entry.file_type.is_dir();
                 let marked = self.marked.contains(&entry.path);
                 let name_style = if marked {
-                    Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)
+                    fg(theme.files.marked).add_modifier(Modifier::BOLD)
                 } else if is_dir {
-                    Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD)
+                    fg(theme.files.directory).add_modifier(Modifier::BOLD)
                 } else if entry.file_type == FileType::Symlink {
-                    Style::default().fg(Color::Cyan)
+                    fg(theme.files.symlink)
                 } else {
                     Style::default()
                 };
@@ -503,7 +505,7 @@ impl TabPage {
                     Span::styled(entry.name.clone(), name_style),
                 ]);
                 let size = if is_dir { String::new() } else { format_bytes(entry.size) };
-                let age = calculate_age(entry, now).display();
+                let age = calculate_age(entry, now);
 
                 let mut cells = vec![Cell::from(name), Cell::from(Line::from(size).alignment(Alignment::Right))];
                 if show_date {
@@ -514,12 +516,12 @@ impl TabPage {
                         .unwrap_or_default();
                     cells.push(Cell::from(modified));
                 }
-                cells.push(Cell::from(Line::from(age).alignment(Alignment::Right)));
+                cells.push(Cell::from(Line::styled(age.display(), fg(theme.age_color(age))).alignment(Alignment::Right)));
                 Row::new(cells)
             })
             .collect();
 
-        let header_style = Style::default().fg(Color::DarkGray).add_modifier(Modifier::BOLD);
+        let header_style = fg(theme.foreground_inactive).add_modifier(Modifier::BOLD);
         let mut header = vec![Cell::from("Nombre"), Cell::from(Line::from("Tamaño").alignment(Alignment::Right))];
         let mut widths = vec![Constraint::Fill(1), Constraint::Length(10)];
         if show_date {
@@ -530,9 +532,9 @@ impl TabPage {
         widths.push(Constraint::Length(5));
 
         let highlight = if focused {
-            Style::default().fg(Color::Black).bg(Color::Cyan)
+            fg(theme.background).bg(color(theme.accent))
         } else {
-            Style::default().bg(Color::DarkGray)
+            pair(theme.selection)
         };
 
         let table = Table::new(rows, widths)
@@ -545,14 +547,14 @@ impl TabPage {
     }
 
     /// Render the one-line status bar of the panel
-    pub fn render_status(&self, frame: &mut Frame, area: Rect) {
-        let dim = Style::default().fg(Color::DarkGray);
+    pub fn render_status(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+        let dim = fg(theme.foreground_inactive);
         let mut spans = vec![Span::styled(format!(" {}", count_label(self.all_files.len())), dim)];
         if !self.filter_query.is_empty() {
             spans.push(Span::styled(" · filtro ", dim));
             spans.push(Span::styled(
                 format!("«{}»", self.filter_query),
-                Style::default().fg(Color::Yellow),
+                fg(theme.colors.warning),
             ));
             spans.push(Span::styled(format!(" {} de {}", self.files.len(), self.all_files.len()), dim));
         }
@@ -560,24 +562,24 @@ impl TabPage {
             let bytes: u64 = self.all_files.iter().filter(|e| self.marked.contains(&e.path)).map(|e| e.size).sum();
             spans.push(Span::styled(
                 format!(" · {} marcados ({})", self.marked.len(), format_bytes(bytes)),
-                Style::default().fg(Color::Yellow),
+                fg(theme.files.marked),
             ));
         }
         if self.show_hidden {
             spans.push(Span::styled(" · ocultos visibles", dim));
         }
-        frame.render_widget(Paragraph::new(Line::from(spans)), area);
+        frame.render_widget(Paragraph::new(Line::from(spans)).style(pair(theme.status_bar)), area);
     }
 
     /// Render the preview of the selected entry (inside the block drawn by the panel)
-    pub fn render_preview(&mut self, frame: &mut Frame, area: Rect, max_text_bytes: usize) {
+    pub fn render_preview(&mut self, frame: &mut Frame, area: Rect, max_text_bytes: usize, theme: &Theme) {
         let path = self.selected_entry().map(|e| PathBuf::from(&e.path));
-        self.preview.render(frame, area, path.as_deref(), self.show_hidden, max_text_bytes);
+        self.preview.render(frame, area, path.as_deref(), self.show_hidden, max_text_bytes, theme);
     }
 
     /// Render the details of the selected entry (inside the block drawn by the panel)
-    pub fn render_details(&mut self, frame: &mut Frame, area: Rect) {
-        let label = Style::default().fg(Color::DarkGray);
+    pub fn render_details(&mut self, frame: &mut Frame, area: Rect, theme: &Theme) {
+        let label = fg(theme.foreground_inactive);
         let lines: Vec<Line> = match self.selected_entry() {
             Some(entry) => {
                 let time_format = format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");

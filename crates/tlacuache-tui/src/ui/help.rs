@@ -3,12 +3,15 @@
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
     layout::Rect,
-    style::{Color, Modifier, Style},
+    style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
     Frame,
 };
 use tlacuache_tui_core::keymap::{Action, KeyMap};
+use tlacuache_tui_core::theme::Theme;
+
+use crate::ui::theme::{color, fg};
 
 /// Groups in display order
 const GROUPS: [&str; 7] = ["Navegación", "Selección", "Archivos", "Pestañas", "Foco", "Paneles y vistas", "General"];
@@ -105,7 +108,7 @@ impl HelpView {
     }
 
     /// Draw the help centered on `screen`; returns the area it covers
-    pub fn render(&mut self, frame: &mut Frame, screen: Rect) -> Rect {
+    pub fn render(&mut self, frame: &mut Frame, screen: Rect, theme: &Theme) -> Rect {
         let key_width = self.rows.iter().filter_map(|(k, _)| k.as_ref()).map(|k| k.chars().count()).max().unwrap_or(0);
         let desc_width = self.rows.iter().map(|(_, d)| d.chars().count()).max().unwrap_or(0);
         let width = ((key_width + desc_width + 7) as u16).min(screen.width.saturating_sub(2));
@@ -119,8 +122,8 @@ impl HelpView {
         self.page = height.saturating_sub(2).max(1) as usize;
         self.scroll = self.scroll.min(self.rows.len().saturating_sub(self.page));
 
-        let key_style = Style::default().fg(Color::Cyan);
-        let heading = Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD);
+        let key_style = fg(theme.accent);
+        let heading = fg(theme.colors.warning).add_modifier(Modifier::BOLD);
         let lines: Vec<Line> = self
             .rows
             .iter()
@@ -139,9 +142,10 @@ impl HelpView {
         let footer = if self.scroll > 0 || more { " ↑↓ RePág AvPág desplazar · Esc cerrar " } else { " Esc cerrar " };
         let block = Block::default()
             .borders(Borders::ALL)
-            .border_style(Style::default().fg(Color::Cyan))
+            .style(fg(theme.dialog.foreground).bg(color(theme.dialog.background)))
+            .border_style(fg(theme.dialog.border.color))
             .title(Span::styled(" Atajos de teclado ", Style::default().add_modifier(Modifier::BOLD)))
-            .title_bottom(Line::from(Span::styled(footer, Style::default().fg(Color::DarkGray))));
+            .title_bottom(Line::from(Span::styled(footer, fg(theme.foreground_inactive))));
         frame.render_widget(Clear, area);
         frame.render_widget(Paragraph::new(lines).block(block), area);
         area
