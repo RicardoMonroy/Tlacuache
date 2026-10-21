@@ -10,9 +10,9 @@ use toml::{Table, Value};
 
 /// Themes bundled with the app: (name, TOML source)
 pub const BUILTIN_THEMES: &[(&str, &str)] = &[
-    ("nord", include_str!("../../tlacuache-tui/resources/themes/nord.toml")),
-    ("consola", include_str!("../../tlacuache-tui/resources/themes/consola.toml")),
-    ("claro", include_str!("../../tlacuache-tui/resources/themes/claro.toml")),
+    ("nord", include_str!("../resources/themes/nord.toml")),
+    ("consola", include_str!("../resources/themes/consola.toml")),
+    ("claro", include_str!("../resources/themes/claro.toml")),
 ];
 
 const BASE_THEME: &str = "nord";

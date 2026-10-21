@@ -124,7 +124,7 @@ Esto hará:
 2. Copiar el binario a `${PREFIX:-~/.local}/bin/tlacuache-tui`.
 3. Si no existe `~/.config/tlacuache-tui/config.toml`, escribir la plantilla comentada
    (obtenida con `tlacuache-tui --print-default-config`). Un config existente **nunca** se sobrescribe.
-4. Copiar los temas incluidos (`crates/tlacuache-tui/resources/themes/*.toml`, si los hay) a
+4. Copiar los temas incluidos (`crates/tlacuache-tui-core/resources/themes/*.toml`, si los hay) a
    `~/.config/tlacuache-tui/themes/`, solo los que no existan ya ahí.
 5. Con `--desktop`: instalar `~/.local/share/applications/tlacuache-tui.desktop` (`Terminal=true`,
    para lanzarlo desde el menú del escritorio dentro de una terminal).

@@ -62,7 +62,7 @@ else
 fi
 
 shopt -s nullglob
-themes=("$repo_root"/crates/tlacuache-tui/resources/themes/*.toml)
+themes=("$repo_root"/crates/tlacuache-tui-core/resources/themes/*.toml)
 shopt -u nullglob
 if [[ ${#themes[@]} -gt 0 ]]; then
     mkdir -p "$config_dir/themes"
