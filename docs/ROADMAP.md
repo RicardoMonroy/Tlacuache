@@ -1,37 +1,41 @@
 # Roadmap — Tlacuache TUI
 
 ## v0.1 — "lo uso a diario en la terminal"
-- [ ] Workspace básico con dos crates (core y tui)
+- [x] Workspace básico con dos crates (core y tui)
 - [ ] Estructura de archivos y lógica de `tlacuache-tui-core`:
-  - [ ] `entry.rs`, `sort.rs`, `filter.rs`, `age.rs`
-  - [ ] `history.rs` (atrás/adelante por pestaña)
-  - [ ] `config.rs` (carga TOML, defaults)
-  - [ ] `keymap.rs` (mapeo de acciones a atajos)
-  - [ ] `shell.rs` (escapado de rutas)
+  - [x] `entry.rs`, `sort.rs`, `filter.rs`, `age.rs`
+  - [x] `history.rs` (atrás/adelante por pestaña)
+  - [x] `config.rs` (carga TOML, defaults)
+  - [x] `keymap.rs` (mapeo de acciones a atajos)
+  - [x] `shell.rs` (escapado de rutas)
   - [ ] `theme.rs` (parsing de temas TOML)
-  - [ ] `filetype.rs` (MIME → categoría/glifo)
-  - [ ] `ops/` (modelo de operación, cola, journal)
-- [ ] Lógica de sistema de archivos en `fs/`:
-  - [ ] `listing.rb` (listado asíncrono con gio o std::fs fallback)
-  - [ ] `volumes.rb` (monteo de unidades con udisks2/dbus o parsing de /proc/mounts)
-  - [ ] `ops_runner.rb` (ejecución de operaciones con progreso)
+  - [x] `filetype.rs` (MIME → categoría/glifo)
+  - [x] `ops/` (modelo de operación y cola; el journal para deshacer aún no se usa)
+- [x] Lógica de sistema de archivos en `fs/`:
+  - [x] `listing.rs` (listado asíncrono con gio o std::fs fallback)
+  - [x] `volumes.rs` (monteo de unidades con udisks2/dbus o parsing de /proc/mounts)
+  - [x] `ops_runner.rs` (ejecución de operaciones con progreso, cancelación y conflictos)
 - [ ] Capa TUI en `tlacuache-tui`:
-  - [ ] Manejo de eventos con crossterm (teclado, mouse, redimension)
-  - [ ] Layout inicial: header, sidebar, área de paneles (1/2)
-  - [ ] Widget de pestañas (tab strip)
-  - [ ] Barra de ruta editable (path bar)
-  - [ ] Vistas: columnas Miller, lista detallada, íconos (grid)
-  - [ ] Panel de preview (texto básico)
-  - [ ] Panel de terminal (PTY básico con shell)
-  - [ ] Barra de estado de panel
-  - [ ] Sidebar con unidades, lugares, favoritos
-- [ ] Operaciones básicas: copiar, mover, crear, borrar (papelera), renombrar simple
-- [ ] Cola de operaciones con progreso y cancelación
-- [ ] Configuración en TOML y recarga en vivo
+  - [x] Manejo de eventos con crossterm (teclado, mouse, redimension)
+  - [x] Layout inicial: header, sidebar, área de paneles (1/2)
+  - [x] Widget de pestañas (tab strip)
+  - [x] Barra de ruta editable (path bar; sin autocompletado)
+  - [ ] Barra de ruta: autocompletado
+  - [x] Vista de lista detallada
+  - [ ] Vistas: columnas Miller, íconos (grid)
+  - [x] Panel de preview (texto con resaltado de sintaxis)
+  - [x] Panel de terminal (PTY por panel con sincronización OSC 7 para bash/zsh/fish)
+  - [x] Barra de estado de panel
+  - [x] Sidebar con unidades, lugares, favoritos
+  - [ ] Sidebar: barra de uso de las unidades
+- [x] Operaciones básicas: copiar, mover, crear carpeta y archivo, borrar (papelera), borrado permanente, renombrar simple
+- [x] Cola de operaciones con progreso y cancelación
+- [x] Configuración en TOML
+- [ ] Recarga en vivo de la configuración
 - [ ] Temas incluidos: nord, consola, claro (carga y aplicación)
-- [ ] Atajos de teclado básicos (F3-F9, Ctrl+L, Ctrl+H, etc.)
-- [ ] Compilación y ejecución: `cargo run -p tlacuache-tui`
-- [ ] Instalación local: `scripts/install-local.sh` (copia binario, crea .desktop opcional, instala tema default)
+- [x] Atajos de teclado configurables (`[keys]`) y ayuda con F1 (F2-F9, Ctrl+L, Ctrl+H, etc.)
+- [x] Compilación y ejecución: `cargo run -p tlacuache-tui`
+- [x] Instalación local: `scripts/install-local.sh` (copia binario, crea config, .desktop opcional, copia los temas incluidos)
 
 ## v0.2 — Enriquecimiento de previews y funcionalidades avanzadas
 - [ ] Preview de imágenes con soporte de gráficos terminal:
@@ -100,4 +104,8 @@
 - [ ] Soporte para protocolos de archivo remotos mediante gio (SFTP, SMB, WebDAV) - opcional, requiere gio completo
 
 ## Estado actual
-Todas las tareas de **v0.1** están pendientes de inicio.
+**v0.1** está casi completa: el gestor ya se usa a diario (dos paneles con pestañas, lista detallada,
+vista previa de texto, terminal integrada sincronizada, operaciones de archivos con cola, atajos
+configurables y script de instalación). Faltan los temas, las vistas de columnas Miller e íconos, la
+barra de uso de unidades en la sidebar, la recarga en vivo de la configuración y el autocompletado
+de la barra de ruta. El journal de operaciones (deshacer) existe en el modelo pero no se usa todavía.

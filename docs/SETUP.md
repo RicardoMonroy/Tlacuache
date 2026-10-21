@@ -90,30 +90,48 @@ cargo build
 # Compilar en modo release (optimizado)
 cargo build --release
 
+# Compilar y ejecutar en un paso (los argumentos van después de --)
+cargo run -p tlacuache-tui -- [CARPETA]
+
 # Ejecutar directamente desde el directorio de target
 ./target/debug/tlacuache-tui   # o ./target/release/tlacuache-tui
 ```
 
-La primera vez que se ejecuta, se creará:
-- `~/.config/tlacuache-tui/config.toml` (plantilla comentada)
-- `~/.local/state/tlacuache-tui/session.toml` (estado inicial vacío)
+Opciones de línea de comandos (`tlacuache-tui --help`):
+- `CARPETA`: carpeta inicial (por defecto la carpeta personal).
+- `-c, --config RUTA`: usar otro archivo de configuración.
+- `--print-default-config`: imprimir la plantilla de configuración comentada y salir.
+
+La aplicación no crea archivos al arrancar: si `~/.config/tlacuache-tui/config.toml` no existe, usa los
+valores por defecto. Para tener la plantilla comentada:
+```bash
+mkdir -p ~/.config/tlacuache-tui
+tlacuache-tui --print-default-config > ~/.config/tlacuache-tui/config.toml
+```
+(el script de instalación lo hace por ti si el archivo no existe).
 
 ## Instalación para usuario único (sin privilegios de root)
 
 El script `scripts/install-local.sh` instala la aplicación en `~/.local`:
 
 ```bash
-chmod +x scripts/install-local.sh
-./scripts/install-local.sh
+./scripts/install-local.sh             # binario y configuración
+./scripts/install-local.sh --desktop   # además, lanzador para el menú de aplicaciones
 ```
 
 Esto hará:
-1. Compilar la versión release.
-2. Copiar el binario a `~/.local/bin/tlacuache-tui`.
-3. Instalar el archivo desktop `tlacuache-tui.desktop` en `~/.local/share/applications/` (opcional, útil si se ejecuta un entorno de escritorio y se quiere lanzar desde el menú).
-4. Instalar el ícono de la aplicación en `~/.local/share/icons/hicolor/scalable/apps/`.
-5. Crear un tema de ejemplo en `~/.config/tlacuache-tui/themes/` si no existe ninguno.
-6. Mostrar un mensaje de éxito con la ubicación de los archivos instalados.
+1. Compilar la versión release (`cargo build --release -p tlacuache-tui`).
+2. Copiar el binario a `${PREFIX:-~/.local}/bin/tlacuache-tui`.
+3. Si no existe `~/.config/tlacuache-tui/config.toml`, escribir la plantilla comentada
+   (obtenida con `tlacuache-tui --print-default-config`). Un config existente **nunca** se sobrescribe.
+4. Copiar los temas incluidos (`crates/tlacuache-tui/resources/themes/*.toml`, si los hay) a
+   `~/.config/tlacuache-tui/themes/`, solo los que no existan ya ahí.
+5. Con `--desktop`: instalar `~/.local/share/applications/tlacuache-tui.desktop` (`Terminal=true`,
+   para lanzarlo desde el menú del escritorio dentro de una terminal).
+6. Avisar si `~/.local/bin` no está en el `PATH`.
+
+Se respetan `XDG_CONFIG_HOME` y `XDG_DATA_HOME`. Para instalar en otro prefijo:
+`PREFIX=/opt/tlacuache ./scripts/install-local.sh`.
 
 Para ejecutar después de la instalación:
 ```bash
@@ -136,33 +154,27 @@ cargo build --release --locked
 # Copiar binario
 sudo cp target/release/tlacuache-tui /usr/local/bin/
 
-# Copiar archivo desktop (opcional)
-sudo cp resources/tlacuache-tui.desktop /usr/local/share/applications/
-
-# Copiar íconos (escalables)
-sudo mkdir -p /usr/local/share/icons/hicolor/scalable/apps/
-sudo cp resources/icons/scalable/apps/io.github.RicardoMonroy.Tlacuache.svg \
-    /usr/local/share/icons/hicolor/scalable/apps/tlacuache-tui.icon
-sudo gtk-update-icon-cache /usr/local/share/icons/hicolor  # si se tiene gtk3 instalado
-
-# Actualizar base de datos de aplicaciones desktop
-sudo update-desktop-database /usr/local/share/applications/
 ```
 
-Luego se puede lanzar desde el menú de aplicaciones o ejecutando `tlacuache-tui` en una terminal.
+Luego se ejecuta con `tlacuache-tui` en una terminal. (El repositorio todavía no incluye archivo
+desktop ni íconos para una instalación de sistema; `scripts/install-local.sh --desktop` genera el
+lanzador para el usuario).
 
 ## Prueba rápida después de instalar
 
 1. Abrir una terminal compatible (Alacritty, Kitty, etc.).
 2. Ejecutar `tlacuache-tui`.
-3. Verificar que aparece la interfaz con el tema nord por defecto.
-4. Presionar **F9** para mostrar la sidebar y ver unidades, lugares y favoritos.
-5. Presionar **F3** para alternar entre 1 y 2 paneles.
-6. Navegar con las flechas o `jk` (si se configura así) o usar las pestañas con `Ctrl+T` y `Ctrl+W`.
-7. Probar la vista previa con **Espacio** sobre un archivo de texto o imagen.
-8. Abrir la terminal del panel con **F4** y ejecutar algunos comandos (`ls`, `cd`, etc.).
-9. Probar operaciones: crear carpeta (`F7`), copiar (`F5`), mover (`F6`), borrar (`Supr`).
-10. Abrir preferencias con **Ctrl+,** y cambiar tema, posición de preview, etc.
+3. Verificar que aparece la interfaz de dos paneles.
+4. Presionar **F1** para ver la ayuda con todos los atajos.
+5. Presionar **F9** para mostrar u ocultar la sidebar con unidades, lugares y favoritos.
+6. Presionar **F3** para alternar entre 1 y 2 paneles.
+7. Navegar con las flechas, `Enter` y `Retroceso`; usar las pestañas con `Ctrl+T` y `Ctrl+W`.
+   Escribir letras activa el filtro rápido del panel (no hay atajos de una sola letra como `jk`).
+8. Probar la vista previa con **Espacio** sobre un archivo de texto.
+9. Abrir la terminal del panel con **F4** y ejecutar algunos comandos (`ls`, `cd`, etc.).
+10. Probar operaciones: renombrar (`F2`), copiar (`F5`), mover (`F6`), crear carpeta (`F7`),
+    enviar a la papelera (`Supr`), borrar permanentemente (`Shift+Supr`).
+11. Ajustar opciones y atajos editando `~/.config/tlacuache-tui/config.toml` (se leen al arrancar).
 
 ## Solución de problemas comunes
 
@@ -213,25 +225,20 @@ git pull origin main   # o la rama que estés siguiendo
 cargo clean            # opcional, pero recomendado si hubo cambios en dependencias
 cargo build --release  # recompilar
 ```
-Luego reinstala con `scripts/install-local.sh` o copia el nuevo binario sobre el viejo.
+Luego reinstala con `scripts/install-local.sh` (conserva tu configuración) o copia el nuevo binario sobre el viejo.
 
 ## Desinstalación
 
 ### Instalación local (scripts/install-local.sh)
 ```bash
-rm -f ~/.local/bin/tlacuache-tui
-rm -f ~/.local/share/applications/tlacuache-tui.desktop
-rm -f ~/.local/share/icons/hicolor/scalable/apps/tlacuache-tui.*
-# Opcional: dejar los archivos de configuración y estado si planeas reinstallar
-# rm -rf ~/.config/tlacuache-tui
-# rm -rf ~/.local/state/tlacuache-tui
+./scripts/install-local.sh --uninstall   # usa el mismo PREFIX que al instalar
+```
+Borra el binario y el archivo `.desktop`; la configuración no se toca. Para borrarla también:
+```bash
+rm -rf ~/.config/tlacuache-tui
 ```
 
 ### Instalación manual a nivel de sistema
 ```bash
 sudo rm -f /usr/local/bin/tlacuache-tui
-sudo rm -f /usr/local/share/applications/tlacuache-tui.desktop
-sudo rm -f /usr/local/share/icons/hicolor/scalable/apps/tlacuache-tui.*
-sudo gtk-update-icon-cache /usr/local/share/icons/hicolor   # si corresponde
-sudo update-desktop-database /usr/local/share/applications/
 ```
