@@ -4,6 +4,7 @@
 //! sorting, filtering, and other business logic for the Tlacuache file manager.
 
 pub mod age;
+pub mod complete;
 pub mod config;
 pub mod entry;
 pub mod filter;
