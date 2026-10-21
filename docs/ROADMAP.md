@@ -2,37 +2,36 @@
 
 ## v0.1 — "lo uso a diario en la terminal"
 - [x] Workspace básico con dos crates (core y tui)
-- [ ] Estructura de archivos y lógica de `tlacuache-tui-core`:
+- [x] Estructura de archivos y lógica de `tlacuache-tui-core`:
   - [x] `entry.rs`, `sort.rs`, `filter.rs`, `age.rs`
   - [x] `history.rs` (atrás/adelante por pestaña)
   - [x] `config.rs` (carga TOML, defaults)
   - [x] `keymap.rs` (mapeo de acciones a atajos)
   - [x] `shell.rs` (escapado de rutas)
-  - [ ] `theme.rs` (parsing de temas TOML)
+  - [x] `theme.rs` (parsing de temas TOML)
   - [x] `filetype.rs` (MIME → categoría/glifo)
   - [x] `ops/` (modelo de operación y cola; el journal para deshacer aún no se usa)
 - [x] Lógica de sistema de archivos en `fs/`:
   - [x] `listing.rs` (listado asíncrono con gio o std::fs fallback)
   - [x] `volumes.rs` (monteo de unidades con udisks2/dbus o parsing de /proc/mounts)
   - [x] `ops_runner.rs` (ejecución de operaciones con progreso, cancelación y conflictos)
-- [ ] Capa TUI en `tlacuache-tui`:
+- [x] Capa TUI en `tlacuache-tui`:
   - [x] Manejo de eventos con crossterm (teclado, mouse, redimension)
   - [x] Layout inicial: header, sidebar, área de paneles (1/2)
   - [x] Widget de pestañas (tab strip)
-  - [x] Barra de ruta editable (path bar; sin autocompletado)
-  - [ ] Barra de ruta: autocompletado
+  - [x] Barra de ruta editable (path bar) con autocompletado de carpetas (Tab / Shift+Tab)
   - [x] Vista de lista detallada
-  - [ ] Vistas: columnas Miller, íconos (grid)
+  - [x] Vistas: columnas Miller (Ctrl+1/Alt+1), íconos en cuadrícula (Ctrl+3/Alt+3)
   - [x] Panel de preview (texto con resaltado de sintaxis)
   - [x] Panel de terminal (PTY por panel con sincronización OSC 7 para bash/zsh/fish)
   - [x] Barra de estado de panel
   - [x] Sidebar con unidades, lugares, favoritos
-  - [ ] Sidebar: barra de uso de las unidades
+  - [x] Sidebar: barra de uso de las unidades (aviso ≥ 80 %, error ≥ 90 %)
 - [x] Operaciones básicas: copiar, mover, crear carpeta y archivo, borrar (papelera), borrado permanente, renombrar simple
 - [x] Cola de operaciones con progreso y cancelación
 - [x] Configuración en TOML
-- [ ] Recarga en vivo de la configuración
-- [ ] Temas incluidos: nord, consola, claro (carga y aplicación)
+- [x] Recarga en vivo de la configuración (config.toml y tema de usuario)
+- [x] Temas incluidos: nord, consola, claro (carga y aplicación)
 - [x] Atajos de teclado configurables (`[keys]`) y ayuda con F1 (F2-F9, Ctrl+L, Ctrl+H, etc.)
 - [x] Compilación y ejecución: `cargo run -p tlacuache-tui`
 - [x] Instalación local: `scripts/install-local.sh` (copia binario, crea config, .desktop opcional, copia los temas incluidos)
@@ -65,7 +64,7 @@
   - [ ] Detección y resolución automática de conflictos
   - [ ] Deshacer con operación inversa
 - [ ] Mejoras en terminal:
-  - [ ] Integración automática de shell (osc 7) para bash, zsh, fish
+  - [x] Integración automática de shell (osc 7) para bash, zsh, fish
   - [ ] Indicador de desincronización visual
   - [ ] Soporte para arrastrar-soltar de panel a terminal (pega ruta escapada)
 
@@ -104,8 +103,14 @@
 - [ ] Soporte para protocolos de archivo remotos mediante gio (SFTP, SMB, WebDAV) - opcional, requiere gio completo
 
 ## Estado actual
-**v0.1** está casi completa: el gestor ya se usa a diario (dos paneles con pestañas, lista detallada,
-vista previa de texto, terminal integrada sincronizada, operaciones de archivos con cola, atajos
-configurables y script de instalación). Faltan los temas, las vistas de columnas Miller e íconos, la
-barra de uso de unidades en la sidebar, la recarga en vivo de la configuración y el autocompletado
-de la barra de ruta. El journal de operaciones (deshacer) existe en el modelo pero no se usa todavía.
+**v0.1** está completa: dos paneles con pestañas; vistas de lista detallada, columnas Miller e
+íconos; barra de ruta con autocompletado; vista previa de texto con resaltado; terminal integrada
+por panel y sincronizada con el panel; operaciones de archivos con cola, conflictos, papelera y
+borrado permanente; barra lateral con lugares, unidades (con barra de uso) y favoritos; temas nord,
+consola y claro; configuración TOML con recarga en vivo; atajos configurables con ayuda en F1;
+mouse; y script de instalación local.
+
+Pendiente fuera de la lista de v0.1: el journal de operaciones (deshacer, Ctrl+Z) existe en el
+modelo pero no se usa; los temas cyberpunk y talavera no tienen paleta definida en THEMES.md; el
+resaltado de sintaxis sigue con base16-ocean.dark (v0.2 lo deriva del tema). La integración OSC 7
+con bash/zsh/fish, listada en v0.2, ya está hecha.
