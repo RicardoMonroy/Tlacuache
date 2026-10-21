@@ -485,7 +485,10 @@ impl App {
                 self.focus = FocusArea::PathBar;
                 self.active_panel_mut().active_tab_mut().start_path_edit();
             }
-            Action::Refresh => self.refresh_active_panel()?,
+            Action::Refresh => {
+                self.sidebar.refresh_devices();
+                self.refresh_active_panel()?
+            }
         }
         self.sync_terminals();
         Ok(())
