@@ -7,6 +7,7 @@ use std::sync::OnceLock;
 use time::{macros::format_description, OffsetDateTime, UtcOffset};
 use tlacuache_tui_core::{
     age::calculate_age,
+    complete::{common_prefix, matching_dirs, split_last_component},
     config::ViewMode,
     entry::{FileEntry, FileType},
     filter::filter_entries,
@@ -46,6 +47,17 @@ pub enum PathBarResult {
     Close,
 }
 
+/// Folder candidates being cycled with Tab in the path bar
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PathCompletion {
+    /// Path bar text before the completed component (ends with `/` or is empty)
+    pub base: String,
+    /// Matching folder names, natural order
+    pub matches: Vec<String>,
+    /// Candidate currently inserted, `None` until the first cycling Tab
+    pub selected: Option<usize>,
+}
+
 /// Represents a single tab with its content and state
 pub struct TabPage {
     /// Current directory path
@@ -70,6 +82,8 @@ pub struct TabPage {
     pub title: String,
     /// Editable path bar text, `Some` while editing
     pub path_input: Option<String>,
+    /// Tab completion candidates while several folders match
+    pub path_completion: Option<PathCompletion>,
     /// Error from the last directory read, if any
     pub load_error: Option<String>,
     /// Table state (keeps scroll offset between frames)
@@ -98,6 +112,7 @@ impl TabPage {
             filter_query: String::new(),
             marked: HashSet::new(),
             path_input: None,
+            path_completion: None,
             load_error: None,
             table_state: TableState::default(),
             page_size: 10,
@@ -224,6 +239,7 @@ impl TabPage {
             text.push('/');
         }
         self.path_input = Some(text);
+        self.path_completion = None;
     }
 
     /// Handle a key while the path bar is being edited.
@@ -232,6 +248,19 @@ impl TabPage {
     /// that is not a directory.
     pub fn handle_path_bar_key(&mut self, key: crossterm::event::KeyEvent) -> Result<PathBarResult> {
         use crossterm::event::{KeyCode, KeyModifiers};
+        // Any key other than Tab/Shift+Tab ends the cycling
+        let completion = self.path_completion.take();
+        match key.code {
+            KeyCode::Tab => {
+                self.complete_path(completion, true);
+                return Ok(PathBarResult::Continue);
+            }
+            KeyCode::BackTab => {
+                self.complete_path(completion, false);
+                return Ok(PathBarResult::Continue);
+            }
+            _ => {}
+        }
         let Some(input) = self.path_input.as_mut() else {
             return Ok(PathBarResult::Close);
         };
@@ -255,6 +284,55 @@ impl TabPage {
             _ => {}
         }
         Ok(PathBarResult::Continue)
+    }
+
+    /// Tab completion of the last path bar component with folder names.
+    ///
+    /// The first Tab inserts the single match (plus `/`) or the longest common
+    /// prefix; later Tabs (`forward`) or Shift+Tabs cycle through the matches.
+    fn complete_path(&mut self, completion: Option<PathCompletion>, forward: bool) {
+        let Some(input) = self.path_input.clone() else {
+            return;
+        };
+        if let Some(mut completion) = completion {
+            let n = completion.matches.len();
+            let next = match (completion.selected, forward) {
+                (None, true) => 0,
+                (None, false) => n - 1,
+                (Some(i), true) => (i + 1) % n,
+                (Some(i), false) => (i + n - 1) % n,
+            };
+            completion.selected = Some(next);
+            self.path_input = Some(format!("{}{}/", completion.base, completion.matches[next]));
+            self.path_completion = Some(completion);
+            return;
+        }
+        if !forward {
+            return;
+        }
+        let (base, prefix) = split_last_component(&input);
+        let dir = self.resolve_input_path(base);
+        let Ok(read_dir) = std::fs::read_dir(&dir) else {
+            return;
+        };
+        let names: Vec<String> = read_dir
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let matches = matching_dirs(&names, prefix, self.show_hidden);
+        match matches.len() {
+            0 => {}
+            1 => self.path_input = Some(format!("{}{}/", base, matches[0])),
+            _ => {
+                // A case-insensitive match may share a shorter prefix than the typed one
+                let common = common_prefix(&matches);
+                if common.chars().count() >= prefix.chars().count() {
+                    self.path_input = Some(format!("{}{}", base, common));
+                }
+                self.path_completion = Some(PathCompletion { base: base.to_string(), matches, selected: None });
+            }
+        }
     }
 
     /// Resolve path bar text: expands `~` and makes relative paths relative to the current dir
@@ -715,6 +793,96 @@ mod tests {
         tab.path_input = Some("/no/existe".to_string());
         assert!(tab.handle_path_bar_key(key(KeyCode::Enter)).is_err());
         assert!(tab.path_input.is_some());
+    }
+
+    /// Type `text` in a fresh path bar and press Tab
+    fn tab_complete(tab: &mut TabPage, text: &str) -> String {
+        tab.path_input = Some(text.to_string());
+        tab.path_completion = None;
+        press(tab, crossterm::event::KeyCode::Tab)
+    }
+
+    fn press(tab: &mut TabPage, code: crossterm::event::KeyCode) -> String {
+        use crossterm::event::{KeyEvent, KeyModifiers};
+        let mods = if code == crossterm::event::KeyCode::BackTab { KeyModifiers::SHIFT } else { KeyModifiers::NONE };
+        tab.handle_path_bar_key(KeyEvent::new(code, mods)).unwrap();
+        tab.path_input.clone().unwrap()
+    }
+
+    fn completion_tree() -> (tempfile::TempDir, TabPage) {
+        let dir = tempfile::tempdir().unwrap();
+        for d in ["proyecto", "pruebas10", "pruebas2", "Música", "música vieja", ".config", "Año 2023", "Año 2024"] {
+            fs::create_dir(dir.path().join(d)).unwrap();
+        }
+        fs::write(dir.path().join("proyecto.txt"), "x").unwrap();
+        let tab = TabPage::new(dir.path().to_path_buf());
+        (dir, tab)
+    }
+
+    #[test]
+    fn test_path_completion_single_and_none() {
+        let (dir, mut tab) = completion_tree();
+        let root = format!("{}/", dir.path().display());
+        // Files are not offered
+        assert_eq!(tab_complete(&mut tab, &format!("{root}proy")), format!("{root}proyecto/"));
+        assert!(tab.path_completion.is_none());
+        assert_eq!(tab_complete(&mut tab, &format!("{root}zz")), format!("{root}zz"));
+        assert!(tab.path_completion.is_none());
+        // Relative to the current folder
+        assert_eq!(tab_complete(&mut tab, "pro"), "proyecto/");
+    }
+
+    #[test]
+    fn test_path_completion_common_prefix_and_cycle() {
+        let (_dir, mut tab) = completion_tree();
+        assert_eq!(tab_complete(&mut tab, "pru"), "pruebas");
+        assert_eq!(press(&mut tab, crossterm::event::KeyCode::Tab), "pruebas2/");
+        assert_eq!(press(&mut tab, crossterm::event::KeyCode::Tab), "pruebas10/");
+        assert_eq!(press(&mut tab, crossterm::event::KeyCode::Tab), "pruebas2/");
+        assert_eq!(press(&mut tab, crossterm::event::KeyCode::BackTab), "pruebas10/");
+        assert_eq!(tab.path_completion.as_ref().unwrap().selected, Some(1));
+        // Any other key ends the cycling
+        press(&mut tab, crossterm::event::KeyCode::Char('x'));
+        assert!(tab.path_completion.is_none());
+
+        // Spaces and accents
+        assert_eq!(tab_complete(&mut tab, "Añ"), "Año 202");
+        assert_eq!(press(&mut tab, crossterm::event::KeyCode::BackTab), "Año 2024/");
+    }
+
+    #[test]
+    fn test_path_completion_case_and_hidden() {
+        let (_dir, mut tab) = completion_tree();
+        // Case-sensitive match wins
+        assert_eq!(tab_complete(&mut tab, "mú"), "música vieja/");
+        // Otherwise case-insensitive; the typed text is kept if the common prefix is shorter
+        assert_eq!(tab_complete(&mut tab, "MÚ"), "MÚ");
+        assert_eq!(tab.path_completion.as_ref().unwrap().matches, ["Música", "música vieja"]);
+        assert_eq!(tab_complete(&mut tab, "MÚSICA "), "música vieja/");
+
+        assert_eq!(tab_complete(&mut tab, "con"), "con");
+        assert_eq!(tab_complete(&mut tab, ".co"), ".config/");
+        tab.show_hidden = true;
+        assert_eq!(tab_complete(&mut tab, "co"), "co");
+    }
+
+    #[test]
+    fn test_path_completion_home() {
+        let (_dir, mut tab) = completion_tree();
+        let Some(home) = dirs::home_dir() else { return };
+        let names: Vec<String> = fs::read_dir(&home)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.path().is_dir())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        let expected = matching_dirs(&names, "", false);
+        let text = tab_complete(&mut tab, "~/");
+        match expected.len() {
+            0 => assert_eq!(text, "~/"),
+            1 => assert_eq!(text, format!("~/{}/", expected[0])),
+            _ => assert_eq!(tab.path_completion.as_ref().unwrap().matches, expected),
+        }
     }
 
     #[test]

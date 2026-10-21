@@ -5,8 +5,10 @@ use ratatui::widgets::{Block, Borders, Paragraph, Tabs};
 use ratatui::Frame;
 
 use crate::app::{App, Panel};
+use crate::ui::tab_page::PathCompletion;
 use crate::ui::theme::{color, fg, pair};
 use tlacuache_tui_core::keymap::Action;
+use tlacuache_tui_core::preview::text::sanitize_line;
 use tlacuache_tui_core::theme::Theme;
 
 /// Preview position relative to panel content
@@ -310,7 +312,7 @@ pub fn render_panel(frame: &mut Frame, panel: &mut Panel, area: Rect, opts: Pane
     let title = if let (true, Some(input)) = (opts.editing_path, tab.path_input.as_ref()) {
         Line::from(vec![
             Span::styled(" Ruta: ", fg(theme.accent)),
-            Span::styled(input.clone(), pair(theme.focus)),
+            Span::styled(sanitize_line(input), pair(theme.focus)),
             Span::styled("█ ", fg(theme.accent)),
         ])
     } else {
@@ -329,7 +331,10 @@ pub fn render_panel(frame: &mut Frame, panel: &mut Panel, area: Rect, opts: Pane
     let areas = panel_areas(panel, area, opts);
     frame.render_widget(block, area);
 
-    render_tab_bar(panel, frame, areas.tab_bar, theme);
+    match (opts.editing_path, &panel.active_tab().path_completion) {
+        (true, Some(completion)) => render_completion_bar(completion, frame, areas.tab_bar, theme),
+        _ => render_tab_bar(panel, frame, areas.tab_bar, theme),
+    }
 
     let tab = panel.active_tab_mut();
     tab.render_file_list(frame, areas.list, opts.focused, theme);
@@ -437,6 +442,27 @@ fn render_tab_bar(panel: &Panel, frame: &mut Frame, area: Rect, theme: &Theme) {
         .padding("", "");
 
     frame.render_widget(tabs, area);
+}
+
+/// Path bar Tab-completion candidates, drawn over the tab strip while cycling
+fn render_completion_bar(completion: &PathCompletion, frame: &mut Frame, area: Rect, theme: &Theme) {
+    const MAX: usize = 8;
+    let n = completion.matches.len();
+    let selected = completion.selected.unwrap_or(0);
+    // Window of MAX candidates that keeps the selected one visible
+    let start = selected.saturating_sub(MAX - 1).min(n.saturating_sub(MAX));
+    let mut spans = Vec::new();
+    if start > 0 {
+        spans.push(Span::styled("… ", fg(theme.foreground_inactive)));
+    }
+    for (i, name) in completion.matches.iter().enumerate().skip(start).take(MAX) {
+        let style = if completion.selected == Some(i) { pair(theme.selection) } else { fg(theme.files.directory) };
+        spans.push(Span::styled(format!(" {}/ ", sanitize_line(name)), style));
+    }
+    if start + MAX < n {
+        spans.push(Span::styled(format!(" +{}", n - start - MAX), fg(theme.foreground_inactive)));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
 /// Text of a tab in the tab strip
