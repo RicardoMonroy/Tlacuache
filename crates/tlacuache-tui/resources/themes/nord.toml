@@ -1,0 +1,59 @@
+# Nord (https://www.nordtheme.com/) — tema por defecto y base de los demás:
+# las claves que falten en otro tema toman el valor de este archivo.
+name = "nord"
+label = "Nord"
+
+background = "#2E3440"
+foreground = "#D8DEE9"
+foreground_inactive = "#7B88A1"
+accent = "#88C0D0"
+accent_inactive = "#5E81AC"
+
+# [border] no se define: normal se deriva de foreground_inactive y focus de accent
+
+[colors]
+success = "#A3BE8C"
+warning = "#EBCB8B"
+error = "#BF616A"
+
+[selection]
+background = "#434C5E"
+foreground = "#ECEFF4"
+
+[focus]
+background = "#3B4252"
+foreground = "#ECEFF4"
+
+[header]
+background = "#3B4252"
+foreground = "#D8DEE9"
+
+[sidebar]
+background = "#2E3440"
+foreground = "#D8DEE9"
+background_inactive = "#2E3440"
+foreground_inactive = "#7B88A1"
+
+[status_bar]
+background = "#2E3440"
+foreground = "#D8DEE9"
+
+[dialog]
+background = "#3B4252"
+foreground = "#ECEFF4"
+border = { color = "#88C0D0" }
+
+[files]
+directory = "#81A1C1"
+symlink = "#8FBCBB"
+marked = "${colors.warning}"
+
+[age]
+now = "#A3BE8C"
+minute = "#EBCB8B"
+hour = "#D08770"
+day = "#BF616A"
+week = "#B48EAD"
+month = "#88C0D0"
+year = "#8FBCBB"
+old = "#5E81AC"

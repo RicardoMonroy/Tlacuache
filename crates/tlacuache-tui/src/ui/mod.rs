@@ -7,4 +7,5 @@ pub mod preview;
 pub mod sidebar;
 pub mod tab_page;
 pub mod terminal;
+pub mod theme;
 pub mod views;

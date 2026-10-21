@@ -17,6 +17,8 @@ use syntect::easy::HighlightLines;
 use syntect::highlighting::{Theme, ThemeSet};
 use syntect::parsing::SyntaxSet;
 use crate::ui::tab_page::count_label;
+use crate::ui::theme::fg;
+use tlacuache_tui_core::theme::Theme as UiTheme;
 use tlacuache_tui_core::entry::FileType;
 use tlacuache_tui_core::preview::{load_preview, PreviewContent};
 
@@ -100,7 +102,7 @@ impl PreviewPane {
     }
 
     /// Set the selected entry, poll the background load and start a new one when due
-    fn update(&mut self, path: Option<&Path>, show_hidden: bool, max_bytes: usize) {
+    fn update(&mut self, path: Option<&Path>, show_hidden: bool, max_bytes: usize, theme: &UiTheme) {
         let target = path.map(|p| Target { path: p.to_path_buf(), show_hidden });
         if target != self.target {
             self.target = target;
@@ -121,12 +123,14 @@ impl PreviewPane {
             self.generation += 1;
             let generation = self.generation;
             let (tx, rx) = mpsc::channel();
+            let theme = theme.clone();
             self.rx = Some(rx);
             self.requested = Some(target.clone());
             std::thread::spawn(move || {
                 let rendered = render_content(
                     &target.path,
                     load_preview(&target.path, max_bytes, MAX_LINES, target.show_hidden),
+                    &theme,
                 );
                 let _ = tx.send(LoadResult { generation, path: target.path, rendered });
             });
@@ -134,9 +138,17 @@ impl PreviewPane {
     }
 
     /// Draw the preview of `path` (the selected entry)
-    pub fn render(&mut self, frame: &mut Frame, area: Rect, path: Option<&Path>, show_hidden: bool, max_bytes: usize) {
-        self.update(path, show_hidden, max_bytes);
-        let dim = Style::default().fg(Color::DarkGray);
+    pub fn render(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        path: Option<&Path>,
+        show_hidden: bool,
+        max_bytes: usize,
+        theme: &UiTheme,
+    ) {
+        self.update(path, show_hidden, max_bytes, theme);
+        let dim = fg(theme.foreground_inactive);
 
         let Some(path) = path else {
             frame.render_widget(Paragraph::new(Span::styled("Nada seleccionado", dim)), area);
@@ -167,8 +179,8 @@ impl PreviewPane {
 }
 
 /// Turn loaded content into styled lines (runs in the worker thread)
-fn render_content(path: &Path, content: PreviewContent) -> Rendered {
-    let dim = Style::default().fg(Color::DarkGray);
+fn render_content(path: &Path, content: PreviewContent, theme: &UiTheme) -> Rendered {
+    let dim = fg(theme.foreground_inactive);
     let message = |text: String, style: Style| Rendered {
         lines: vec![Line::from(Span::styled(text, style))],
         footer: None,
@@ -183,9 +195,9 @@ fn render_content(path: &Path, content: PreviewContent) -> Rendered {
         }
         PreviewContent::Empty => message("(archivo vacío)".to_string(), dim),
         PreviewContent::Binary => message("Archivo binario: sin vista previa".to_string(), dim),
-        PreviewContent::Error(e) => message(format!("No se pudo leer: {}", e), Style::default().fg(Color::Red)),
+        PreviewContent::Error(e) => message(format!("No se pudo leer: {}", e), fg(theme.colors.error)),
         PreviewContent::Directory { total, sample } => {
-            let dir_style = Style::default().fg(Color::Blue).add_modifier(Modifier::BOLD);
+            let dir_style = fg(theme.files.directory).add_modifier(Modifier::BOLD);
             let mut lines: Vec<Line> = sample
                 .into_iter()
                 .map(|(name, is_dir)| {
@@ -262,17 +274,17 @@ mod tests {
         std::fs::write(&path, "hola").unwrap();
 
         let mut pane = PreviewPane::new();
-        pane.update(Some(&path), false, 1024);
+        pane.update(Some(&path), false, 1024, &UiTheme::default());
         assert!(pane.requested.is_none(), "should wait for the debounce");
 
         std::thread::sleep(DEBOUNCE);
-        pane.update(Some(&path), false, 1024);
+        pane.update(Some(&path), false, 1024, &UiTheme::default());
         assert!(pane.requested.is_some());
 
         let deadline = Instant::now() + Duration::from_secs(5);
         while pane.current.is_none() && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(10));
-            pane.update(Some(&path), false, 1024);
+            pane.update(Some(&path), false, 1024, &UiTheme::default());
         }
         let (loaded, rendered) = pane.current.as_ref().unwrap();
         assert_eq!(loaded, &path);

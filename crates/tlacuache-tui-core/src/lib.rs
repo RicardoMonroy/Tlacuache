@@ -15,6 +15,7 @@ pub mod ops;
 pub mod preview;
 pub mod shell;
 pub mod sort;
+pub mod theme;
 
 // Re-export commonly used types
 pub use age::AgeBucket;
@@ -26,6 +27,7 @@ pub use history::History;
 pub use keymap::{Action, Key, KeyMap, KeyName};
 pub use shell::{Shell, build_shell_command, escape_for_shell, escape_path_for_shell, parse_shell_command};
 pub use sort::{sort_entries, SortBy, SortOrder};
+pub use theme::{Theme, ThemeColor};
 
 #[cfg(test)]
 mod tests {

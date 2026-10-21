@@ -12,6 +12,9 @@ use ratatui::{
 };
 use time::macros::format_description;
 use tlacuache_tui_core::fs::format_bytes;
+use tlacuache_tui_core::theme::Theme;
+
+use crate::ui::theme::{color, fg};
 use tlacuache_tui_core::fs::ops_runner::OpRequest;
 use tlacuache_tui_core::ops::{ConflictAction, ConflictInfo, ConflictResolution};
 
@@ -202,9 +205,9 @@ impl Dialog {
     }
 
     /// Draw the dialog centered on `screen`; returns the area it covers
-    pub fn render(&self, frame: &mut Frame, screen: Rect) -> Rect {
-        let key = Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD);
-        let dim = Style::default().fg(Color::DarkGray);
+    pub fn render(&self, frame: &mut Frame, screen: Rect, theme: &Theme) -> Rect {
+        let key = fg(theme.accent).add_modifier(Modifier::BOLD);
+        let dim = fg(theme.foreground_inactive);
 
         let (title, border, mut lines): (String, Color, Vec<Line>) = match self {
             Dialog::Delete { sources, total } => {
@@ -222,7 +225,7 @@ impl Dialog {
                     Line::default(),
                     Line::from("S borrar · Esc cancelar"),
                 ];
-                ("Borrar permanentemente".into(), Color::Red, out)
+                ("Borrar permanentemente".into(), color(theme.colors.error), out)
             }
             Dialog::Confirm { title, lines, .. } => {
                 let mut out: Vec<Line> = lines.iter().map(|l| Line::from(l.clone())).collect();
@@ -233,7 +236,7 @@ impl Dialog {
                     Span::styled("Esc", key),
                     Span::raw(" cancelar"),
                 ]));
-                (title.clone(), Color::Cyan, out)
+                (title.clone(), color(theme.dialog.border.color), out)
             }
             Dialog::Input { title, prompt, .. } => {
                 let out = vec![
@@ -247,7 +250,7 @@ impl Dialog {
                         Span::raw(" cancelar"),
                     ]),
                 ];
-                (title.clone(), Color::Cyan, out)
+                (title.clone(), color(theme.dialog.border.color), out)
             }
             Dialog::Conflict { info, apply_all } => {
                 let fmt = format_description!("[year]-[month]-[day] [hour]:[minute]");
@@ -287,7 +290,7 @@ impl Dialog {
                         Span::raw(" cancelar operación"),
                     ]),
                 ];
-                ("Conflicto".to_string(), Color::Yellow, out)
+                ("Conflicto".to_string(), color(theme.colors.warning), out)
             }
         };
 
@@ -308,6 +311,7 @@ impl Dialog {
         );
         let block = Block::default()
             .borders(Borders::ALL)
+            .style(fg(theme.dialog.foreground).bg(color(theme.dialog.background)))
             .border_style(Style::default().fg(border))
             .title(Span::styled(format!(" {} ", title), Style::default().fg(border).add_modifier(Modifier::BOLD)));
         let inner = block.inner(area);
@@ -349,7 +353,7 @@ mod tests {
         }
         let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
         let render = |terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>, dialog: &Dialog| {
-            terminal.draw(|frame| { dialog.render(frame, frame.area()); }).unwrap();
+            terminal.draw(|frame| { dialog.render(frame, frame.area(), &Theme::default()); }).unwrap();
             terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect::<String>()
         };
         assert!(render(&mut terminal, &dialog).contains("Calculando tamaño…"));
@@ -361,7 +365,7 @@ mod tests {
         assert!(text.contains("S borrar · Esc cancelar"));
         assert!(text.contains("Esta acción no se puede deshacer."));
         assert!(terminal.backend().buffer().content.iter().any(|cell|
-            cell.symbol() == "B" && cell.fg == Color::Red
+            cell.symbol() == "B" && cell.fg == color(Theme::default().colors.error)
         ));
         for (files, expected) in [(1, "1 archivo · 3 B"), (0, "0 archivos · 3 B")] {
             if let Dialog::Delete { total, .. } = &mut dialog {
