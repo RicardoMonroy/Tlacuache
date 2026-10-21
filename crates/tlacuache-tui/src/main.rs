@@ -14,7 +14,7 @@ use tlacuache_tui::{
     event_handler::{EventHandler, AppEvent, process_event},
     init_terminal, restore_terminal,
 };
-use tlacuache_tui_core::{config::Config, keymap::KeyMap};
+use tlacuache_tui_core::{config::{Config, DEFAULT_CONFIG_TOML}, keymap::KeyMap};
 
 /// Gestor de archivos para la terminal
 #[derive(Parser)]
@@ -23,6 +23,10 @@ struct Args {
     /// Archivo de configuración (por defecto ~/.config/tlacuache-tui/config.toml)
     #[arg(short, long, value_name = "RUTA")]
     config: Option<PathBuf>,
+
+    /// Imprime la plantilla de configuración comentada y sale
+    #[arg(long)]
+    print_default_config: bool,
 
     /// Carpeta inicial (por defecto la carpeta personal)
     #[arg(value_name = "CARPETA")]
@@ -47,6 +51,10 @@ fn load_config(path: Option<&PathBuf>) -> (Config, KeyMap, Vec<String>) {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if args.print_default_config {
+        print!("{}", DEFAULT_CONFIG_TOML.trim_start());
+        return Ok(());
+    }
 
     let start_dir = match &args.dir {
         Some(dir) if !dir.is_dir() => anyhow::bail!("No es una carpeta: {}", dir.display()),
