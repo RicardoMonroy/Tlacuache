@@ -1,7 +1,7 @@
 //! Tab page implementation
 
 use anyhow::Result;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use time::{macros::format_description, OffsetDateTime, UtcOffset};
@@ -13,20 +13,48 @@ use tlacuache_tui_core::{
     filter::filter_entries,
     fs::format_bytes,
     history::History,
+    preview::{load_preview, PreviewContent},
     sort::sort_entries,
 };
 
 use crate::ui::preview::PreviewPane;
 use crate::ui::theme::{color, fg, pair};
+use crate::ui::views::icons_view::{grid_columns, move_in_grid, scroll_to, CELL_HEIGHT, CELL_WIDTH};
+use crate::ui::views::miller_view::miller_layout;
 use tlacuache_tui_core::theme::Theme;
 
 use ratatui::{
-    layout::{Alignment, Constraint, Rect},
+    layout::{Alignment, Constraint, Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Cell, Paragraph, Row, Table, TableState},
+    widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap},
     Frame,
 };
+
+/// Most entries listed in a Miller side column
+const MILLER_COLUMN_ENTRIES: usize = 2000;
+
+/// What a click on the file list does
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClickTarget {
+    /// Put the cursor on this entry (a double click opens it)
+    Entry(usize),
+    /// Open this folder (a Miller ancestor column)
+    Folder(PathBuf),
+    /// Open the entry under the cursor (the Miller column to its right)
+    OpenSelected,
+}
+
+/// Where the last frame drew the entries, to map clicks back to them
+#[derive(Debug, Clone, Default)]
+enum ListHits {
+    #[default]
+    None,
+    /// A table whose first `header` rows are not entries
+    Table { area: Rect, header: u16 },
+    Miller { active: Rect, ancestors: Vec<(Rect, PathBuf)>, right: Rect },
+    Icons { area: Rect, cols: usize },
+}
 
 /// Local UTC offset, computed once.
 ///
@@ -92,6 +120,14 @@ pub struct TabPage {
     page_size: usize,
     /// Preview of the selected entry
     preview: PreviewPane,
+    /// Where the entries were drawn in the last frame
+    hits: ListHits,
+    /// Columns of the icons grid in the last frame
+    icon_cols: usize,
+    /// First visible row of the icons grid
+    icon_first_row: usize,
+    /// Listings of the Miller side columns, cleared on reload
+    dir_cache: HashMap<PathBuf, Vec<(String, bool)>>,
 }
 
 impl TabPage {
@@ -117,6 +153,10 @@ impl TabPage {
             table_state: TableState::default(),
             page_size: 10,
             preview: PreviewPane::new(),
+            hits: ListHits::None,
+            icon_cols: 1,
+            icon_first_row: 0,
+            dir_cache: HashMap::new(),
         };
         let _ = tab.reload();
         tab
@@ -137,8 +177,18 @@ impl TabPage {
     pub fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> Result<()> {
         use crossterm::event::{KeyCode, KeyModifiers};
         match (key.code, key.modifiers) {
-            (KeyCode::Up, KeyModifiers::NONE) => self.move_selection(-1),
-            (KeyCode::Down, KeyModifiers::NONE) => self.move_selection(1),
+            (KeyCode::Up, KeyModifiers::NONE) => self.move_vertical(-1),
+            (KeyCode::Down, KeyModifiers::NONE) => self.move_vertical(1),
+            (KeyCode::Left, KeyModifiers::NONE) => match self.view_mode {
+                ViewMode::Columns => self.go_up()?,
+                ViewMode::Icons => self.move_in_icons(-1, 0),
+                ViewMode::List => {}
+            },
+            (KeyCode::Right, KeyModifiers::NONE) => match self.view_mode {
+                ViewMode::Columns => self.open_selected()?,
+                ViewMode::Icons => self.move_in_icons(1, 0),
+                ViewMode::List => {}
+            },
             (KeyCode::PageUp, KeyModifiers::NONE) => self.move_selection(-(self.page_size as isize)),
             (KeyCode::PageDown, KeyModifiers::NONE) => self.move_selection(self.page_size as isize),
             (KeyCode::Home, KeyModifiers::NONE) => self.selected_index = 0,
@@ -165,11 +215,57 @@ impl TabPage {
     /// Index of the entry drawn at screen row `y` of a file list drawn in
     /// `list_area` (the first row is the column header)
     pub fn row_at(&self, list_area: Rect, y: u16) -> Option<usize> {
-        if self.files.is_empty() || y <= list_area.y || y >= list_area.bottom() {
+        self.table_row(list_area, 1, y)
+    }
+
+    fn table_row(&self, area: Rect, header: u16, y: u16) -> Option<usize> {
+        if self.files.is_empty() || y < area.y + header || y >= area.bottom() {
             return None;
         }
-        let index = self.table_state.offset() + (y - list_area.y - 1) as usize;
+        let index = self.table_state.offset() + (y - area.y - header) as usize;
         (index < self.files.len()).then_some(index)
+    }
+
+    /// What a click at (`x`, `y`) on the last drawn file list means
+    pub fn click_target(&self, x: u16, y: u16) -> Option<ClickTarget> {
+        let position = Position::new(x, y);
+        match &self.hits {
+            ListHits::None => None,
+            ListHits::Table { area, header } => {
+                area.contains(position).then(|| self.table_row(*area, *header, y)).flatten().map(ClickTarget::Entry)
+            }
+            ListHits::Miller { active, ancestors, right } => {
+                if active.contains(position) {
+                    self.table_row(*active, 0, y).map(ClickTarget::Entry)
+                } else if right.contains(position) {
+                    Some(ClickTarget::OpenSelected)
+                } else {
+                    ancestors.iter().find(|(r, _)| r.contains(position)).map(|(_, dir)| ClickTarget::Folder(dir.clone()))
+                }
+            }
+            ListHits::Icons { area, cols } => {
+                if !area.contains(position) {
+                    return None;
+                }
+                let col = ((x - area.x) / CELL_WIDTH) as usize;
+                let row = ((y - area.y) / CELL_HEIGHT) as usize;
+                let index = (self.icon_first_row + row) * cols + col;
+                (col < *cols && index < self.files.len()).then_some(ClickTarget::Entry(index))
+            }
+        }
+    }
+
+    /// Up/Down: one row in the lists, one grid row in the icons view
+    fn move_vertical(&mut self, delta: isize) {
+        if self.view_mode == ViewMode::Icons {
+            self.move_in_icons(0, delta);
+        } else {
+            self.move_selection(delta);
+        }
+    }
+
+    fn move_in_icons(&mut self, dx: isize, dy: isize) {
+        self.selected_index = move_in_grid(self.selected_index, self.files.len(), self.icon_cols, dx, dy);
     }
 
     /// Put the cursor on entry `index`
@@ -433,6 +529,7 @@ impl TabPage {
     fn reload(&mut self) -> Result<()> {
         self.load_error = None;
         self.preview.invalidate();
+        self.dir_cache.clear();
         let mut entries = Vec::new();
         let read_dir = match std::fs::read_dir(&self.current_path) {
             Ok(read_dir) => read_dir,
@@ -542,11 +639,21 @@ impl TabPage {
         Ok(())
     }
 
-    /// Render the file list (no border; the panel draws it)
+    /// Render the file list in the tab's view mode (no border; the panel draws it)
     pub fn render_file_list(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme) {
-        self.page_size = area.height.saturating_sub(2).max(1) as usize;
+        match self.view_mode {
+            ViewMode::List => self.render_table(frame, area, focused, theme, true),
+            ViewMode::Columns => self.render_miller(frame, area, focused, theme),
+            ViewMode::Icons => self.render_icons(frame, area, focused, theme),
+        }
+    }
 
-        if self.files.is_empty() {
+    /// Message shown instead of entries; returns false if there are entries
+    fn render_empty(&self, frame: &mut Frame, area: Rect, theme: &Theme) -> bool {
+        if !self.files.is_empty() {
+            return false;
+        }
+        {
             let (msg, style) = if let Some(err) = &self.load_error {
                 (format!("No se pudo leer la carpeta: {}", err), fg(theme.colors.error))
             } else if !self.filter_query.is_empty() {
@@ -555,6 +662,17 @@ impl TabPage {
                 ("(carpeta vacía)".to_string(), fg(theme.foreground_inactive))
             };
             frame.render_widget(Paragraph::new(msg).style(style).alignment(Alignment::Center), area);
+        }
+        true
+    }
+
+    /// The detailed table (`details`) or a names-only table without header
+    /// (the active Miller column)
+    fn render_table(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme, details: bool) {
+        let header_rows = u16::from(details);
+        self.page_size = area.height.saturating_sub(header_rows + 1).max(1) as usize;
+        self.hits = ListHits::Table { area, header: header_rows };
+        if self.render_empty(frame, area, theme) {
             return;
         }
 
@@ -569,19 +687,14 @@ impl TabPage {
             .map(|entry| {
                 let is_dir = entry.file_type.is_dir();
                 let marked = self.marked.contains(&entry.path);
-                let name_style = if marked {
-                    fg(theme.files.marked).add_modifier(Modifier::BOLD)
-                } else if is_dir {
-                    fg(theme.files.directory).add_modifier(Modifier::BOLD)
-                } else if entry.file_type == FileType::Symlink {
-                    fg(theme.files.symlink)
-                } else {
-                    Style::default()
-                };
+                let name_style = entry_style(entry, marked, theme);
                 let name = Line::from(vec![
-                    Span::styled(format!("{} ", if marked { "●" } else { entry.file_type.icon() }), name_style),
+                    Span::styled(format!("{} ", entry_glyph(entry, marked)), name_style),
                     Span::styled(entry.name.clone(), name_style),
                 ]);
+                if !details {
+                    return Row::new(vec![Cell::from(name)]);
+                }
                 let size = if is_dir { String::new() } else { format_bytes(entry.size) };
                 let age = calculate_age(entry, now);
 
@@ -599,6 +712,13 @@ impl TabPage {
             })
             .collect();
 
+        if !details {
+            let table = Table::new(rows, [Constraint::Fill(1)]).highlight_style(highlight_style(focused, theme));
+            self.table_state.select(Some(self.selected_index));
+            frame.render_stateful_widget(table, area, &mut self.table_state);
+            return;
+        }
+
         let header_style = fg(theme.foreground_inactive).add_modifier(Modifier::BOLD);
         let mut header = vec![Cell::from("Nombre"), Cell::from(Line::from("Tamaño").alignment(Alignment::Right))];
         let mut widths = vec![Constraint::Fill(1), Constraint::Length(10)];
@@ -609,19 +729,132 @@ impl TabPage {
         header.push(Cell::from(Line::from("Edad").alignment(Alignment::Right)));
         widths.push(Constraint::Length(5));
 
-        let highlight = if focused {
-            fg(theme.background).bg(color(theme.accent))
-        } else {
-            pair(theme.selection)
-        };
-
         let table = Table::new(rows, widths)
             .header(Row::new(header).style(header_style))
             .column_spacing(1)
-            .highlight_style(highlight);
+            .highlight_style(highlight_style(focused, theme));
 
         self.table_state.select(Some(self.selected_index));
         frame.render_stateful_widget(table, area, &mut self.table_state);
+    }
+
+    /// Columns view: ancestors | current folder | folder under the cursor
+    fn render_miller(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme) {
+        let depth = self.current_path.ancestors().count().saturating_sub(1);
+        let layout = miller_layout(area.width, depth);
+        let separator = Block::default().borders(Borders::RIGHT).border_style(fg(theme.border_normal()));
+
+        let ancestors: Vec<PathBuf> =
+            self.current_path.ancestors().skip(1).take(layout.ancestors).map(Path::to_path_buf).collect();
+        let mut x = area.x;
+        let mut ancestor_hits = Vec::new();
+        for dir in ancestors.into_iter().rev() {
+            let rect = Rect::new(x, area.y, layout.ancestor_width, area.height);
+            x += layout.ancestor_width;
+            frame.render_widget(separator.clone(), rect);
+            let child = self
+                .current_path
+                .strip_prefix(&dir)
+                .ok()
+                .and_then(|rest| rest.components().next())
+                .map(|c| c.as_os_str().to_string_lossy().to_string());
+            self.render_dir_column(frame, separator.inner(rect), &dir, child.as_deref(), theme);
+            ancestor_hits.push((rect, dir));
+        }
+
+        let mut active = Rect::new(x, area.y, layout.active, area.height);
+        if layout.right > 0 {
+            frame.render_widget(separator.clone(), active);
+            active = separator.inner(active);
+        }
+        self.render_table(frame, active, focused, theme, false);
+
+        let right = Rect::new(x + layout.active, area.y, layout.right, area.height);
+        if layout.right > 0 {
+            let folder = self.selected_entry().filter(|e| e.file_type.is_dir()).map(|e| PathBuf::from(&e.path));
+            if let Some(folder) = folder {
+                self.render_dir_column(frame, right, &folder, None, theme);
+            }
+        }
+        self.hits = ListHits::Miller { active, ancestors: ancestor_hits, right };
+    }
+
+    /// One side column of the Miller view: the entries of `dir`, with
+    /// `highlight` (the child on the current path) shown as selected
+    fn render_dir_column(&mut self, frame: &mut Frame, area: Rect, dir: &Path, highlight: Option<&str>, theme: &Theme) {
+        let show_hidden = self.show_hidden;
+        let listing = self.dir_cache.entry(dir.to_path_buf()).or_insert_with(|| {
+            match load_preview(dir, 0, MILLER_COLUMN_ENTRIES, show_hidden) {
+                PreviewContent::Directory { sample, .. } => sample,
+                _ => Vec::new(),
+            }
+        });
+        if listing.is_empty() {
+            frame.render_widget(Paragraph::new("(vacía)").style(fg(theme.foreground_inactive)), area);
+            return;
+        }
+        let height = area.height as usize;
+        let selected = highlight.and_then(|name| listing.iter().position(|(n, _)| n == name));
+        let first = selected
+            .map(|i| i.saturating_sub(height / 2).min(listing.len().saturating_sub(height)))
+            .unwrap_or(0);
+        let width = area.width as usize;
+        let lines: Vec<Line> = listing
+            .iter()
+            .enumerate()
+            .skip(first)
+            .take(height)
+            .map(|(i, (name, is_dir))| {
+                let glyph = if *is_dir { FileType::Directory.icon() } else { FileType::File.icon() };
+                let text = format!("{} {:<width$}", glyph, name, width = width.saturating_sub(2));
+                let style = if Some(i) == selected {
+                    pair(theme.selection)
+                } else if *is_dir {
+                    fg(theme.files.directory).add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default()
+                };
+                Line::styled(text, style)
+            })
+            .collect();
+        frame.render_widget(Paragraph::new(lines), area);
+    }
+
+    /// Icons view: a grid of cells with the glyph and up to two lines of name
+    fn render_icons(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme) {
+        let cols = grid_columns(area.width);
+        let rows = (area.height / CELL_HEIGHT).max(1) as usize;
+        self.icon_cols = cols;
+        self.page_size = cols * rows;
+        self.hits = ListHits::Icons { area, cols };
+        if self.render_empty(frame, area, theme) {
+            return;
+        }
+        self.icon_first_row = scroll_to(self.selected_index, cols, self.icon_first_row, rows);
+
+        let first = self.icon_first_row * cols;
+        for (index, entry) in self.files.iter().enumerate().skip(first).take(rows * cols) {
+            let slot = index - first;
+            let x = area.x + (slot % cols) as u16 * CELL_WIDTH;
+            let y = area.y + (slot / cols) as u16 * CELL_HEIGHT;
+            let cell = Rect::new(x, y, CELL_WIDTH.min(area.right() - x), CELL_HEIGHT.min(area.bottom() - y));
+            let marked = self.marked.contains(&entry.path);
+            let style = if index == self.selected_index {
+                highlight_style(focused, theme)
+            } else {
+                entry_style(entry, marked, theme)
+            };
+            // Leave a one-cell gap between cells
+            let inner = Rect::new(cell.x, cell.y, cell.width.saturating_sub(1), cell.height);
+            frame.render_widget(Block::default().style(style), inner);
+            let glyph_line = Rect::new(inner.x, inner.y, inner.width, 1.min(inner.height));
+            frame.render_widget(Paragraph::new(entry_glyph(entry, marked)).alignment(Alignment::Center).style(style), glyph_line);
+            let name_area = Rect::new(inner.x, inner.y + 1, inner.width, inner.height.saturating_sub(1));
+            frame.render_widget(
+                Paragraph::new(entry.name.as_str()).wrap(Wrap { trim: true }).alignment(Alignment::Center).style(style),
+                name_area,
+            );
+        }
     }
 
     /// Render the one-line status bar of the panel
@@ -688,6 +921,33 @@ impl TabPage {
             None => vec![Line::from(Span::styled("Nada seleccionado", label))],
         };
         frame.render_widget(Paragraph::new(Text::from(lines)), area);
+    }
+}
+
+/// Style of an entry's name: marked, folder, link or plain file
+fn entry_style(entry: &FileEntry, marked: bool, theme: &Theme) -> Style {
+    if marked {
+        fg(theme.files.marked).add_modifier(Modifier::BOLD)
+    } else if entry.file_type.is_dir() {
+        fg(theme.files.directory).add_modifier(Modifier::BOLD)
+    } else if entry.file_type == FileType::Symlink {
+        fg(theme.files.symlink)
+    } else {
+        Style::default()
+    }
+}
+
+/// Glyph before an entry's name (a dot when marked)
+fn entry_glyph(entry: &FileEntry, marked: bool) -> &'static str {
+    if marked { "●" } else { entry.file_type.icon() }
+}
+
+/// Style of the entry under the cursor
+fn highlight_style(focused: bool, theme: &Theme) -> Style {
+    if focused {
+        fg(theme.background).bg(color(theme.accent))
+    } else {
+        pair(theme.selection)
     }
 }
 
