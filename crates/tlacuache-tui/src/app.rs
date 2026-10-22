@@ -514,6 +514,13 @@ impl App {
             Action::MarkDown => self.active_panel_mut().active_tab_mut().mark_and_move(1),
             Action::MarkUp => self.active_panel_mut().active_tab_mut().mark_and_move(-1),
             Action::SelectAll => self.active_panel_mut().active_tab_mut().toggle_mark_all(),
+            Action::InvertSelection => self.active_panel_mut().active_tab_mut().invert_marks(),
+            Action::OpenExternalTerminal => {
+                let dir = self.active_panel().active_tab().current_path.clone();
+                if let Err(e) = crate::launch::open_terminal_in(&dir) {
+                    self.set_status(e);
+                }
+            }
             Action::CopyToPanel => self.request_transfer(false),
             Action::MoveToPanel => self.request_transfer(true),
             Action::Rename => self.request_rename(),
@@ -2130,6 +2137,34 @@ mod tests {
         app.toggle_hidden();
         check_config(&mut app);
         assert!(!app.show_hidden);
+    }
+
+    #[test]
+    fn enter_on_a_file_opens_it_and_invert_flips_the_marks() {
+        let (mut app, dir) = app_with(&[]);
+        app.active_panel_mut().active_tab_mut().select_name("nota.txt");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let expected = format!("xdg-open {}", dir.path().join("sub/nota.txt").display());
+        crate::launch::LAUNCHED.with(|l| assert_eq!(l.borrow().last(), Some(&expected)));
+        assert_eq!(app.active_panel().active_tab().current_path, dir.path().join("sub"));
+
+        // carpeta marked → invert → only nota.txt marked
+        let tab = app.active_panel_mut().active_tab_mut();
+        tab.select_name("carpeta");
+        tab.toggle_mark();
+        press(&mut app, KeyCode::Char('i'), KeyModifiers::ALT);
+        let marked: Vec<String> = app.active_panel().active_tab().marked.iter().cloned().collect();
+        assert_eq!(marked, [dir.path().join("sub/nota.txt").to_string_lossy().to_string()]);
+    }
+
+    #[test]
+    fn ctrl_alt_t_opens_a_terminal_in_the_panel_folder() {
+        let (mut app, _dir) = app_with(&[]);
+        let before = crate::launch::LAUNCHED.with(|l| l.borrow().len());
+        press(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL | KeyModifiers::ALT);
+        let after = crate::launch::LAUNCHED.with(|l| l.borrow().len());
+        // Either an emulator was "launched" or none is installed and the status says so
+        assert!(after == before + 1 || app.status_message.as_deref().is_some_and(|m| m.contains("emulador")));
     }
 
     #[test]

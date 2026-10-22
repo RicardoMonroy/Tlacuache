@@ -201,12 +201,15 @@ impl TabPage {
         Ok(())
     }
 
-    /// Enter the folder under the cursor (files don't open yet)
+    /// Enter the folder under the cursor, or open the file with its default app
     pub fn open_selected(&mut self) -> Result<()> {
         if let Some(entry) = self.selected_entry() {
-            if entry.file_type.is_dir() || Path::new(&entry.path).is_dir() {
-                let path = PathBuf::from(&entry.path);
+            let path = PathBuf::from(&entry.path);
+            if entry.file_type.is_dir() || path.is_dir() {
                 self.navigate_to(path)?;
+            } else {
+                crate::launch::open_with_default_app(&path)
+                    .map_err(|e| anyhow::anyhow!("No se pudo abrir «{}»: {}", entry.name, e))?;
             }
         }
         Ok(())
@@ -305,6 +308,15 @@ impl TabPage {
             self.marked.clear();
         } else {
             self.marked.extend(self.files.iter().map(|e| e.path.clone()));
+        }
+    }
+
+    /// Mark the visible entries that are not marked and unmark the others
+    pub fn invert_marks(&mut self) {
+        for entry in &self.files {
+            if !self.marked.remove(&entry.path) {
+                self.marked.insert(entry.path.clone());
+            }
         }
     }
 

@@ -349,10 +349,12 @@ pub const DEFAULT_CONFIG_TOML: &str = r#"
 # mark_down = ["Ins", "Shift+↓"]
 # mark_up = "Shift+↑"
 # select_all = "Ctrl+A"
+# invert_selection = ["Ctrl+I", "Alt+I"]
 # view_columns = ["Ctrl+1", "Alt+1"]
 # view_list = ["Ctrl+2", "Alt+2"]
 # view_icons = ["Ctrl+3", "Alt+3"]
 # refresh = "Ctrl+R"
+# open_external_terminal = "Ctrl+Alt+T"
 # help = "F1"
 # quit = "Ctrl+Q"
 "#;

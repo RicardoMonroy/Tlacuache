@@ -3,7 +3,8 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver};
-use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use ratatui::{
@@ -20,6 +21,7 @@ use crate::ui::tab_page::count_label;
 use crate::ui::theme::fg;
 use tlacuache_tui_core::theme::Theme as UiTheme;
 use tlacuache_tui_core::entry::FileType;
+use tlacuache_tui_core::fs::format_bytes;
 use tlacuache_tui_core::preview::{load_preview, PreviewContent};
 
 /// Wait this long after the selection changes before loading
@@ -43,6 +45,7 @@ fn syntax_theme() -> &'static Theme {
 }
 
 /// Preview ready to draw
+#[derive(Clone)]
 struct Rendered {
     lines: Vec<Line<'static>>,
     /// Shown at the end, e.g. "[truncado]"
@@ -76,6 +79,8 @@ pub struct PreviewPane {
     generation: u64,
     rx: Option<Receiver<LoadResult>>,
     current: Option<(PathBuf, Rendered)>,
+    /// Latest `generation`, read by workers to stop a stale folder-size walk
+    latest: Arc<AtomicU64>,
 }
 
 impl Default for PreviewPane {
@@ -93,6 +98,7 @@ impl PreviewPane {
             generation: 0,
             rx: None,
             current: None,
+            latest: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -122,17 +128,36 @@ impl PreviewPane {
             let target = self.target.clone().unwrap();
             self.generation += 1;
             let generation = self.generation;
+            self.latest.store(generation, Ordering::Relaxed);
+            let latest = Arc::clone(&self.latest);
             let (tx, rx) = mpsc::channel();
             let theme = theme.clone();
             self.rx = Some(rx);
             self.requested = Some(target.clone());
             std::thread::spawn(move || {
-                let rendered = render_content(
-                    &target.path,
-                    load_preview(&target.path, max_bytes, MAX_LINES, target.show_hidden),
-                    &theme,
-                );
-                let _ = tx.send(LoadResult { generation, path: target.path, rendered });
+                let content = load_preview(&target.path, max_bytes, MAX_LINES, target.show_hidden);
+                let is_dir = matches!(content, PreviewContent::Directory { .. });
+                let rendered = render_content(&target.path, content, &theme);
+                if !is_dir {
+                    let _ = tx.send(LoadResult { generation, path: target.path, rendered });
+                    return;
+                }
+                // Show the listing at once, then the total size when the walk ends
+                let with_footer = |extra: &str| {
+                    let mut r = rendered.clone();
+                    r.footer = Some(format!("{} · {}", r.footer.as_deref().unwrap_or_default(), extra));
+                    r
+                };
+                let calculating = with_footer("calculando tamaño…");
+                if tx.send(LoadResult { generation, path: target.path.clone(), rendered: calculating }).is_err() {
+                    return;
+                }
+                let stale = || latest.load(Ordering::Relaxed) != generation;
+                if let Some((bytes, files)) = folder_size(&target.path, &stale) {
+                    let label = if files == 1 { "1 archivo".to_string() } else { format!("{} archivos", files) };
+                    let rendered = with_footer(&format!("{} · {}", label, format_bytes(bytes)));
+                    let _ = tx.send(LoadResult { generation, path: target.path, rendered });
+                }
             });
         }
     }
@@ -176,6 +201,29 @@ impl PreviewPane {
         }
         frame.render_widget(Paragraph::new(lines), area);
     }
+}
+
+/// Total bytes and files under `dir` (symlinks not followed); `None` if
+/// `stop` turns true before the walk ends
+fn folder_size(dir: &Path, stop: &dyn Fn() -> bool) -> Option<(u64, usize)> {
+    let mut total = (0, 0);
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(path) = pending.pop() {
+        if stop() {
+            return None;
+        }
+        let Ok(entries) = std::fs::read_dir(&path) else { continue };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.path().symlink_metadata() else { continue };
+            if meta.is_dir() {
+                pending.push(entry.path());
+            } else {
+                total.0 += if meta.is_file() { meta.len() } else { 0 };
+                total.1 += 1;
+            }
+        }
+    }
+    Some(total)
 }
 
 /// Turn loaded content into styled lines (runs in the worker thread)
@@ -265,6 +313,39 @@ mod tests {
         let (lines, syntax) = highlight(Path::new("notas.txt"), &["hola".to_string()]);
         assert_eq!(syntax, None);
         assert_eq!(lines[0].spans[0].content, "hola");
+    }
+
+    #[test]
+    fn folder_size_counts_nested_files_and_stops_when_asked() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        std::fs::write(dir.path().join("a"), "123").unwrap();
+        std::fs::write(dir.path().join("sub/b"), "45").unwrap();
+        std::os::unix::fs::symlink("/", dir.path().join("raiz")).unwrap();
+        // The symlink counts as an entry, but `/` is not walked
+        assert_eq!(folder_size(dir.path(), &|| false), Some((5, 3)));
+        assert_eq!(folder_size(dir.path(), &|| true), None);
+    }
+
+    #[test]
+    fn folder_preview_shows_the_total_size() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a"), "123").unwrap();
+        let mut pane = PreviewPane::new();
+        let theme = UiTheme::default();
+        pane.update(Some(dir.path()), false, 1024, &theme);
+        std::thread::sleep(DEBOUNCE);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            pane.update(Some(dir.path()), false, 1024, &theme);
+            let footer = pane.current.as_ref().and_then(|(_, r)| r.footer.clone()).unwrap_or_default();
+            if footer.contains("1 archivo · 3 B") {
+                assert!(footer.starts_with("1 elemento"), "{footer}");
+                break;
+            }
+            assert!(Instant::now() < deadline, "footer: {footer}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]

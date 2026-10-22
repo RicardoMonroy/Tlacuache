@@ -1,6 +1,7 @@
 pub mod app;
 pub mod event_handler;
 pub mod keys;
+pub mod launch;
 pub mod layout;
 pub mod settings;
 pub mod ui;
