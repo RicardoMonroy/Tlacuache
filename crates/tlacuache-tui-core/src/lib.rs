@@ -20,6 +20,7 @@ pub mod search;
 pub mod shell;
 pub mod sort;
 pub mod theme;
+pub mod undo;
 
 // Re-export commonly used types
 pub use age::AgeBucket;

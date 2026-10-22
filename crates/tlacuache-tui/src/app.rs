@@ -7,6 +7,7 @@ use tracing::debug;
 
 use tlacuache_tui_core::{
     bulk_rename,
+    undo::{self, UndoStep},
     clipboard::{self, FileClipboard, SystemTool},
     config::{Config, TerminalConfig, ViewMode},
     keymap::{Action, KeyMap},
@@ -111,6 +112,8 @@ pub struct App {
     last_click: Option<(std::time::Instant, usize, usize)>,
     /// Reloads the config file when it changes (set by `watch_config`)
     config_watch: Option<ConfigWatch>,
+    /// Finished operations that Ctrl+Z can revert, newest last
+    undo: Vec<UndoStep>,
     /// Entries copied or cut with Ctrl+C / Ctrl+X, shared by every tab
     pub clipboard: Option<FileClipboard>,
     /// Paths of the cut entries, drawn dimmed
@@ -179,11 +182,37 @@ impl App {
             sidebar_drag: None,
             last_click: None,
             config_watch: None,
+            undo: Vec::new(),
             clipboard: None,
             cut_paths: Default::default(),
             // Tests must never touch the user's real clipboard
             system_clipboard: if cfg!(test) { None } else { clipboard::system_tool() },
         })
+    }
+
+    /// Remember a finished operation so Ctrl+Z can revert it
+    fn push_undo(&mut self, step: UndoStep) {
+        const MAX_UNDO: usize = 50;
+        if self.undo.len() == MAX_UNDO {
+            self.undo.remove(0);
+        }
+        self.undo.push(step);
+    }
+
+    /// Ctrl+Z: revert the last operation, never overwriting anything
+    fn undo_last(&mut self) {
+        let Some(step) = self.undo.pop() else {
+            self.set_status("Nada que deshacer".to_string());
+            return;
+        };
+        let report = undo::undo(&step, &ops_runner::trash_path, &undo::trash_dirs_for);
+        self.refresh_all();
+        let mut message = format!("Deshecho: {}", step.describe());
+        if !report.problems.is_empty() {
+            message = if report.done == 0 { format!("No se pudo deshacer: {}", step.describe()) } else { message };
+            message.push_str(&format!(" · {}", report.problems.join(" · ")));
+        }
+        self.set_status_for(message, std::time::Duration::from_secs(if report.problems.is_empty() { 3 } else { 10 }));
     }
 
     /// Reload the settings whenever `config_path` (or the active user theme
@@ -582,6 +611,7 @@ impl App {
                 self.focus = FocusArea::PathBar;
                 self.active_panel_mut().active_tab_mut().start_path_edit();
             }
+            Action::Undo => self.undo_last(),
             Action::Refresh => {
                 self.sidebar.refresh_devices();
                 self.refresh_active_panel()?
@@ -666,7 +696,16 @@ impl App {
                     InputPurpose::NewFile(dir) => ops_runner::create_file(dir, &name),
                 };
                 match result {
-                    Ok(_) => {
+                    Ok(target) => {
+                        match &purpose {
+                            InputPurpose::Rename(path) if *path != target => {
+                                self.push_undo(UndoStep::Renamed(vec![(path.clone(), target)]))
+                            }
+                            InputPurpose::Rename(_) => {}
+                            InputPurpose::Mkdir(_) | InputPurpose::NewFile(_) => {
+                                self.push_undo(UndoStep::Created(vec![target]))
+                            }
+                        }
                         // Keep the dialog open on error so the name can be fixed
                         self.dialog = None;
                         self.refresh_all();
@@ -682,7 +721,16 @@ impl App {
                     return;
                 }
                 self.dialog = None;
+                let renames: Vec<(PathBuf, PathBuf)> = plan
+                    .items
+                    .iter()
+                    .filter(|item| !item.unchanged())
+                    .map(|item| (item.source.clone(), item.source.with_file_name(&item.new_name)))
+                    .collect();
                 let result = bulk_rename::apply(&plan);
+                if result.is_ok() && !renames.is_empty() {
+                    self.push_undo(UndoStep::Renamed(renames));
+                }
                 self.active_panel_mut().active_tab_mut().clear_marks();
                 self.refresh_all();
                 match result {
@@ -938,6 +986,15 @@ impl App {
             match event {
                 OpsEvent::Conflict(info) => self.pending_conflict = Some(info),
                 OpsEvent::Finished(request, report) => {
+                    let done = report.done_paths.clone();
+                    if !done.is_empty() {
+                        match &request {
+                            OpRequest::Copy { .. } => self.push_undo(UndoStep::Created(done.into_iter().map(|d| d.1).collect())),
+                            OpRequest::Move { .. } => self.push_undo(UndoStep::Moved(done)),
+                            OpRequest::Trash { .. } => self.push_undo(UndoStep::Trashed(done.into_iter().map(|d| d.0).collect())),
+                            OpRequest::Delete { .. } => {}
+                        }
+                    }
                     // A pasted cut empties the clipboard once the move is done
                     if let (OpRequest::Move { sources, .. }, Some(FileClipboard { paths, cut: true })) =
                         (&request, &self.clipboard)
@@ -2375,6 +2432,40 @@ mod tests {
         app.toggle_hidden();
         check_config(&mut app);
         assert!(!app.show_hidden);
+    }
+
+    #[test]
+    fn ctrl_z_reverts_renames_and_moves_in_reverse_order() {
+        let (mut app, dir) = app_with(&[]);
+        press(&mut app, KeyCode::Char('z'), KeyModifiers::CONTROL);
+        assert_eq!(app.status_message.as_deref(), Some("Nada que deshacer"));
+
+        // Rename nota.txt → otra.txt with F2
+        app.active_panel_mut().active_tab_mut().select_name("nota.txt");
+        press(&mut app, KeyCode::F(2), KeyModifiers::NONE);
+        press(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        for c in "otra".chars() {
+            press(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(dir.path().join("sub/otra.txt").exists());
+
+        // Then move it to the parent folder through the queue
+        app.ops.enqueue(OpRequest::Move { sources: vec![dir.path().join("sub/otra.txt")], dest_dir: dir.path().to_path_buf() });
+        let start = std::time::Instant::now();
+        while app.ops.is_busy() || app.undo.len() < 2 {
+            assert!(start.elapsed() < std::time::Duration::from_secs(5));
+            app.update().unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(dir.path().join("otra.txt").exists());
+
+        press(&mut app, KeyCode::Char('z'), KeyModifiers::CONTROL);
+        assert!(dir.path().join("sub/otra.txt").exists(), "{:?}", app.status_message);
+        assert!(app.status_message.as_deref().unwrap().starts_with("Deshecho: mover"));
+        press(&mut app, KeyCode::Char('z'), KeyModifiers::CONTROL);
+        assert!(dir.path().join("sub/nota.txt").exists());
+        assert_eq!(app.status_message.as_deref(), Some("Deshecho: renombrar «otra.txt» → «nota.txt»"));
     }
 
     #[test]

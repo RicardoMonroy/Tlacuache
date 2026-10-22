@@ -38,6 +38,7 @@ pub enum Action {
     NewFile,
     Trash,
     Delete,
+    Undo,
 
     // Tabs
     NewTab,
@@ -79,7 +80,7 @@ impl Action {
         &[
             GoUp, HistoryBack, HistoryForward, Search,
             MarkDown, MarkUp, SelectAll, InvertSelection,
-            CopyToPanel, MoveToPanel, CopyFiles, CutFiles, PasteFiles, Rename, NewDirectory, NewFile, Trash, Delete,
+            CopyToPanel, MoveToPanel, CopyFiles, CutFiles, PasteFiles, Rename, NewDirectory, NewFile, Trash, Delete, Undo,
             NewTab, CloseTab, NextTab, PrevTab,
             ToggleDualPane, ToggleTerminal, LeaveTerminal, ToggleSidebar, SidebarNarrower, SidebarWider,
             TogglePreview, ToggleHidden,
@@ -111,6 +112,7 @@ impl Action {
             NewFile => "new_file",
             Trash => "trash",
             Delete => "delete",
+            Undo => "undo",
             NewTab => "new_tab",
             CloseTab => "close_tab",
             NextTab => "next_tab",
@@ -164,6 +166,7 @@ impl Action {
             NewFile => vec![Key::new(KeyName::Char('n'), true, true, false)],
             Trash => vec![k(KeyName::Delete)],
             Delete => vec![Key::shift(KeyName::Delete)],
+            Undo => vec![ctrl('z')],
             NewTab => vec![ctrl('t')],
             CloseTab => vec![ctrl('w')],
             NextTab => vec![Key::ctrl(KeyName::PageDown)],
@@ -214,6 +217,7 @@ impl Action {
             NewFile => "Nuevo archivo vacío",
             Trash => "Enviar a la papelera",
             Delete => "Borrar permanentemente",
+            Undo => "Deshacer la última operación",
             NewTab => "Nueva pestaña",
             CloseTab => "Cerrar pestaña",
             NextTab => "Pestaña siguiente",
@@ -247,7 +251,7 @@ impl Action {
         match self {
             GoUp | HistoryBack | HistoryForward | Search | FocusPathBar => "Navegación",
             MarkDown | MarkUp | SelectAll | InvertSelection => "Selección",
-            CopyToPanel | MoveToPanel | CopyFiles | CutFiles | PasteFiles | Rename | NewDirectory | NewFile | Trash | Delete => "Archivos",
+            CopyToPanel | MoveToPanel | CopyFiles | CutFiles | PasteFiles | Rename | NewDirectory | NewFile | Trash | Delete | Undo => "Archivos",
             NewTab | CloseTab | NextTab | PrevTab => "Pestañas",
             SwitchPanel | FocusLeftPanel | FocusRightPanel | FocusSidebar => "Foco",
             ToggleDualPane | ToggleTerminal | LeaveTerminal | ToggleSidebar | SidebarNarrower | SidebarWider | TogglePreview
