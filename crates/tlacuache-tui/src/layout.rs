@@ -244,9 +244,9 @@ pub fn render_layout(app: &mut App, frame: &mut Frame) {
     let left_options = panel_render_options(app, 0);
     let right_options = panel_render_options(app, 1);
 
-    render_panel(frame, &mut app.left_panel, layout.left_panel, left_options, &app.theme);
+    render_panel(frame, &mut app.left_panel, layout.left_panel, left_options, &app.cut_paths, &app.theme);
     if let (Some(right_area), Some(right_panel)) = (layout.right_panel, app.right_panel.as_mut()) {
-        render_panel(frame, right_panel, right_area, right_options, &app.theme);
+        render_panel(frame, right_panel, right_area, right_options, &app.cut_paths, &app.theme);
     }
 
     if let Some(footer) = layout.footer {
@@ -304,8 +304,16 @@ pub fn render_header(app: &App, frame: &mut Frame, area: Rect) {
     frame.render_widget(Paragraph::new(Line::from(spans)).style(pair(theme.header)), area);
 }
 
-/// Render a panel: one border around tab bar, file list, status line, preview and terminal
-pub fn render_panel(frame: &mut Frame, panel: &mut Panel, area: Rect, opts: PanelRenderOptions, theme: &Theme) {
+/// Render a panel: one border around tab bar, file list, status line, preview and terminal;
+/// `cut` entries are drawn dimmed
+pub fn render_panel(
+    frame: &mut Frame,
+    panel: &mut Panel,
+    area: Rect,
+    opts: PanelRenderOptions,
+    cut: &std::collections::HashSet<String>,
+    theme: &Theme,
+) {
     let border_color = if opts.focused { theme.border_focus() } else { theme.border_normal() };
     let tab = panel.active_tab();
 
@@ -337,7 +345,7 @@ pub fn render_panel(frame: &mut Frame, panel: &mut Panel, area: Rect, opts: Pane
     }
 
     let tab = panel.active_tab_mut();
-    tab.render_file_list(frame, areas.list, opts.focused, theme);
+    tab.render_file_list(frame, areas.list, opts.focused, cut, theme);
     tab.render_status(frame, areas.status, theme);
 
     let separator = fg(theme.border_normal());

@@ -320,6 +320,10 @@ impl<'a> Runner<'a> {
             return Ok(Plan::Write(target.to_path_buf()));
         };
         let source_meta = fs::symlink_metadata(source)?;
+        // Copying into its own folder (paste in place) always makes "name (2)"
+        if same_path(source, target) {
+            return Ok(Plan::Write(unique_name(target)));
+        }
 
         let resolution = match self.sticky {
             Some(action) => ConflictResolution { action, new_name: None },
@@ -1029,13 +1033,16 @@ mod tests {
         let dir = tree();
         let src = dir.path().join("src");
         let req = OpRequest::Copy { sources: vec![src.join("a.txt")], dest_dir: src.clone() };
-        let report = run(&req, &mut TestContext::new(ConflictAction::Rename));
+        let mut ctx = TestContext::new(ConflictAction::Rename);
+        let report = run(&req, &mut ctx);
         assert_eq!(report.done, 1);
         assert!(src.join("a (2).txt").exists());
 
-        // Overwriting a file with itself must not destroy it
-        let report = run(&req, &mut TestContext::new(ConflictAction::Overwrite));
-        assert_eq!(report.errors.len(), 1);
+        // Never asks (overwriting a file with itself would destroy it)
+        let mut ctx = TestContext::new(ConflictAction::Overwrite);
+        let report = run(&req, &mut ctx);
+        assert_eq!((report.done, ctx.conflicts), (1, 0));
+        assert_eq!(fs::read_to_string(src.join("a (3).txt")).unwrap(), "aaa");
         assert_eq!(fs::read_to_string(src.join("a.txt")).unwrap(), "aaa");
     }
 
