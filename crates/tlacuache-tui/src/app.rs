@@ -523,6 +523,7 @@ impl App {
             Action::GoUp => self.go_up()?,
             Action::HistoryBack => self.go_back()?,
             Action::HistoryForward => self.go_forward()?,
+            Action::Search => self.dialog = Some(Dialog::search()),
             Action::MarkDown => self.active_panel_mut().active_tab_mut().mark_and_move(1),
             Action::MarkUp => self.active_panel_mut().active_tab_mut().mark_and_move(-1),
             Action::SelectAll => self.active_panel_mut().active_tab_mut().toggle_mark_all(),
@@ -624,7 +625,7 @@ impl App {
         use crossterm::event::KeyCode;
         let tab = self.active_panel_mut().active_tab_mut();
         if key.code == KeyCode::Esc {
-            if !tab.clear_filter() && !tab.clear_marks() && self.ops.is_busy() {
+            if !tab.clear_filter() && !tab.cancel_search() && !tab.clear_marks() && self.ops.is_busy() {
                 self.dialog = Some(Dialog::confirm(
                     "Cancelar operación",
                     vec!["¿Cancelar la operación en curso y las que están en cola?".into()],
@@ -708,6 +709,17 @@ impl App {
                 self.dialog = None;
                 self.ops.cancel_all();
             }
+            DialogOutcome::Search(query, mode) => {
+                if query.trim().is_empty() {
+                    self.set_status("Escribe el texto a buscar".to_string());
+                    return;
+                }
+                self.dialog = None;
+                let show_hidden = self.show_hidden;
+                let panel = self.active_panel_mut();
+                panel.new_tab(show_hidden);
+                panel.active_tab_mut().start_search(query, mode);
+            }
         }
     }
 
@@ -723,7 +735,8 @@ impl App {
             self.set_status("No hay nada seleccionado".to_string());
             return;
         }
-        if is_move && tab.current_path == dest_dir {
+        // Search results come from many folders; the queue skips those already there
+        if is_move && tab.search.is_none() && tab.current_path == dest_dir {
             self.set_status("El destino es la misma carpeta".to_string());
             return;
         }
@@ -895,14 +908,16 @@ impl App {
             self.set_status("No hay nada seleccionado".to_string());
             return;
         };
-        let mut input = TextInput::new(&entry.name);
+        // Search results are named by their relative path
+        let path = PathBuf::from(&entry.path);
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let mut input = TextInput::new(&name);
         if !entry.file_type.is_dir() {
             input = input.cursor_before_extension();
         }
-        let path = PathBuf::from(&entry.path);
         self.dialog = Some(Dialog::input(
             "Renombrar",
-            format!("Nuevo nombre para «{}»:", entry.name),
+            format!("Nuevo nombre para «{}»:", name),
             input,
             InputPurpose::Rename(path),
         ));
@@ -1227,6 +1242,11 @@ impl App {
                     self.focus = self.active_panel_focus();
                 }
                 self.set_status("La terminal terminó".to_string());
+            }
+        }
+        for index in 0..2 {
+            if let Some(panel) = self.panel_mut(index) {
+                panel.tabs.iter_mut().for_each(TabPage::poll_search);
             }
         }
         self.sync_terminals();
@@ -2101,6 +2121,61 @@ mod tests {
         assert!(tx.send((999, 999)).is_err());
         wait_for_app(&mut app, |app| matches!(app.dialog, Some(Dialog::Delete { total: Some((0, 1)), .. })));
         drop(old_result);
+    }
+
+    fn search_running(app: &App) -> bool {
+        app.active_panel().active_tab().search.as_ref().is_some_and(|s| s.is_running())
+    }
+
+    #[test]
+    fn search_opens_results_tab_copies_from_several_folders_and_enter_opens() {
+        let (mut app, dir) = app_with(&[]);
+        let root = dir.path().canonicalize().unwrap();
+        std::fs::write(root.join("sub/carpeta/Nóta2.txt"), "").unwrap();
+        press(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        assert!(matches!(app.dialog, Some(Dialog::Search { .. })));
+        // An empty query keeps the dialog open
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.dialog.is_some());
+        for c in "nota".chars() {
+            press(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
+        }
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.dialog.is_none());
+        assert_eq!(app.active_panel().tabs.len(), 2);
+        assert_eq!(app.active_panel().active_tab().title, "Buscar: nota");
+        wait_for_app(&mut app, |app| !search_running(app));
+        let names: Vec<_> = app.active_panel().active_tab().files.iter().map(|e| e.name.clone()).collect();
+        assert_eq!(names, ["carpeta/Nóta2.txt", "nota.txt"]);
+
+        // F5 copies marked results from two folders
+        if !app.dual_pane {
+            app.run_action(Action::ToggleDualPane).unwrap();
+        }
+        app.inactive_panel_mut().unwrap().navigate_to(root.clone()).unwrap();
+        app.run_action(Action::SelectAll).unwrap();
+        app.run_action(Action::CopyToPanel).unwrap();
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        wait_for_app(&mut app, |app| !app.ops.is_busy());
+        assert!(root.join("Nóta2.txt").is_file() && root.join("nota.txt").is_file());
+        assert!(app.active_panel().active_tab().marked.is_empty());
+
+        // Enter on a file opens its folder in the same tab with it selected
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        let tab = app.active_panel().active_tab();
+        assert_eq!(tab.current_path, root.join("sub/carpeta"));
+        assert_eq!(tab.selected_entry().unwrap().name, "Nóta2.txt");
+        assert!(tab.search.is_none());
+
+        // Esc stops a running search; closing the tab drops it
+        press(&mut app, KeyCode::Char('f'), KeyModifiers::CONTROL);
+        press(&mut app, KeyCode::Char('n'), KeyModifiers::NONE);
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert_eq!(app.active_panel().tabs.len(), 3);
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+        wait_for_app(&mut app, |app| !search_running(app));
+        press(&mut app, KeyCode::Char('w'), KeyModifiers::CONTROL);
+        assert_eq!(app.active_panel().tabs.len(), 2);
     }
 
     #[test]

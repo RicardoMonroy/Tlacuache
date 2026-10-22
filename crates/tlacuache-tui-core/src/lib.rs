@@ -16,6 +16,7 @@ pub mod history;
 pub mod keymap;
 pub mod ops;
 pub mod preview;
+pub mod search;
 pub mod shell;
 pub mod sort;
 pub mod theme;

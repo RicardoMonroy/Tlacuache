@@ -20,7 +20,7 @@ pub fn filter_entries(entries: &[FileEntry], query: &str) -> Vec<FileEntry> {
 }
 
 /// Normalize string for comparison (lowercase, remove accents)
-fn normalize_string(s: &str) -> String {
+pub(crate) fn normalize_string(s: &str) -> String {
     s.to_lowercase().chars().map(strip_accent).collect()
 }
 

@@ -19,6 +19,7 @@ pub enum Action {
     GoUp,
     HistoryBack,
     HistoryForward,
+    Search,
 
     // Marks
     MarkDown,
@@ -76,7 +77,7 @@ impl Action {
     pub fn all() -> &'static [Action] {
         use Action::*;
         &[
-            GoUp, HistoryBack, HistoryForward,
+            GoUp, HistoryBack, HistoryForward, Search,
             MarkDown, MarkUp, SelectAll, InvertSelection,
             CopyToPanel, MoveToPanel, CopyFiles, CutFiles, PasteFiles, Rename, NewDirectory, NewFile, Trash, Delete,
             NewTab, CloseTab, NextTab, PrevTab,
@@ -95,6 +96,7 @@ impl Action {
             GoUp => "go_up",
             HistoryBack => "history_back",
             HistoryForward => "history_forward",
+            Search => "search",
             MarkDown => "mark_down",
             MarkUp => "mark_up",
             SelectAll => "select_all",
@@ -146,6 +148,7 @@ impl Action {
             GoUp => vec![k(KeyName::Backspace), alt(KeyName::Up)],
             HistoryBack => vec![alt(KeyName::Left)],
             HistoryForward => vec![alt(KeyName::Right)],
+            Search => vec![ctrl('f')],
             MarkDown => vec![k(KeyName::Insert), Key::shift(KeyName::Down)],
             MarkUp => vec![Key::shift(KeyName::Up)],
             SelectAll => vec![ctrl('a')],
@@ -196,6 +199,7 @@ impl Action {
             GoUp => "Subir a la carpeta superior",
             HistoryBack => "Atrás en el historial",
             HistoryForward => "Adelante en el historial",
+            Search => "Buscar desde la carpeta actual",
             MarkDown => "Marcar y bajar",
             MarkUp => "Marcar y subir",
             SelectAll => "Marcar todo / desmarcar",
@@ -241,7 +245,7 @@ impl Action {
     pub fn group(&self) -> &'static str {
         use Action::*;
         match self {
-            GoUp | HistoryBack | HistoryForward | FocusPathBar => "Navegación",
+            GoUp | HistoryBack | HistoryForward | Search | FocusPathBar => "Navegación",
             MarkDown | MarkUp | SelectAll | InvertSelection => "Selección",
             CopyToPanel | MoveToPanel | CopyFiles | CutFiles | PasteFiles | Rename | NewDirectory | NewFile | Trash | Delete => "Archivos",
             NewTab | CloseTab | NextTab | PrevTab => "Pestañas",
@@ -672,6 +676,14 @@ mod tests {
         assert_eq!(km.action_for(&Key::parse("Ctrl+N").unwrap()), Some(Action::NewTab));
         assert_eq!(km.action_for(&Key::parse("Ctrl+T").unwrap()), None);
         assert_eq!(km.first_key(Action::NewTab), Some(Key::parse("Ctrl+N").unwrap()));
+    }
+
+    #[test]
+    fn test_search_defaults() {
+        let km = KeyMap::with_defaults();
+        assert_eq!(km.action_for(&Key::parse("Ctrl+F").unwrap()), Some(Action::Search));
+        assert_eq!(Action::from_str("search").unwrap(), Action::Search);
+        assert_eq!(Action::Search.group(), "Navegación");
     }
 
     #[test]
