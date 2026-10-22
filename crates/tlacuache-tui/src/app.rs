@@ -794,6 +794,11 @@ impl App {
             self.set_status("El destino es la misma carpeta".to_string());
             return;
         }
+        if cut {
+            // A cut is pasted once: a second Ctrl+V must not queue another move
+            self.clipboard = None;
+            self.cut_paths.clear();
+        }
         self.ops.enqueue(if cut {
             OpRequest::Move { sources, dest_dir }
         } else {
