@@ -342,6 +342,7 @@ pub const DEFAULT_CONFIG_TOML: &str = r#"
 # go_up = ["Backspace", "Alt+↑"]
 # history_back = "Alt+←"
 # history_forward = "Alt+→"
+# search = "Ctrl+F"
 # new_tab = "Ctrl+T"
 # close_tab = "Ctrl+W"
 # next_tab = "Ctrl+AvPág"

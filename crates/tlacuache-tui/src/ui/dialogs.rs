@@ -17,6 +17,7 @@ use tlacuache_tui_core::theme::Theme;
 use crate::ui::theme::{color, fg};
 use tlacuache_tui_core::fs::ops_runner::OpRequest;
 use tlacuache_tui_core::ops::{ConflictAction, ConflictInfo, ConflictResolution};
+use tlacuache_tui_core::search::SearchMode;
 
 /// What a confirmation dialog does when accepted
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -53,6 +54,8 @@ pub enum DialogOutcome {
     Resolved(ConflictResolution),
     /// Esc on a conflict: stop the whole operation
     CancelOperation,
+    /// Search for this text from the active folder
+    Search(String, SearchMode),
 }
 
 /// Single-line text field with a cursor
@@ -139,6 +142,8 @@ pub enum Dialog {
     Confirm { title: String, lines: Vec<String>, action: ConfirmAction },
     Input { title: String, prompt: String, input: TextInput, purpose: InputPurpose },
     Conflict { info: ConflictInfo, apply_all: bool },
+    /// Text to search for; Tab switches between name and content
+    Search { input: TextInput, mode: SearchMode },
 }
 
 impl Dialog {
@@ -154,8 +159,24 @@ impl Dialog {
         Dialog::Conflict { info, apply_all: false }
     }
 
+    pub fn search() -> Self {
+        Dialog::Search { input: TextInput::new(""), mode: SearchMode::Name }
+    }
+
     pub fn handle_key(&mut self, key: KeyEvent) -> DialogOutcome {
         match self {
+            Dialog::Search { input, mode } => match key.code {
+                KeyCode::Enter => DialogOutcome::Search(input.text(), *mode),
+                KeyCode::Esc => DialogOutcome::Close,
+                KeyCode::Tab | KeyCode::BackTab => {
+                    *mode = if *mode == SearchMode::Name { SearchMode::Content } else { SearchMode::Name };
+                    DialogOutcome::Pending
+                }
+                _ => {
+                    input.handle_key(key);
+                    DialogOutcome::Pending
+                }
+            },
             Dialog::Delete { sources, .. } => match key.code {
                 KeyCode::Char('s') | KeyCode::Char('S') => {
                     DialogOutcome::Confirmed(ConfirmAction::Run(OpRequest::Delete { sources: sources.clone() }))
@@ -292,6 +313,34 @@ impl Dialog {
                 ];
                 ("Conflicto".to_string(), color(theme.colors.warning), out)
             }
+            Dialog::Search { mode, .. } => {
+                let option = |label: &'static str, on: bool| {
+                    Span::styled(
+                        format!("{} {}", if on { "(•)" } else { "( )" }, label),
+                        if on { Style::default().add_modifier(Modifier::BOLD) } else { dim },
+                    )
+                };
+                let out = vec![
+                    Line::from("Texto a buscar desde la carpeta actual:"),
+                    Line::default(), // replaced by the text field below
+                    Line::default(),
+                    Line::from(vec![
+                        option("por nombre", *mode == SearchMode::Name),
+                        Span::raw("   "),
+                        option("por contenido", *mode == SearchMode::Content),
+                    ]),
+                    Line::default(),
+                    Line::from(vec![
+                        Span::styled("Enter", key),
+                        Span::raw(" buscar   "),
+                        Span::styled("Tab", key),
+                        Span::raw(" modo   "),
+                        Span::styled("Esc", key),
+                        Span::raw(" cancelar"),
+                    ]),
+                ];
+                ("Buscar".to_string(), color(theme.dialog.border.color), out)
+            }
         };
 
         let width = screen.width.saturating_sub(4).min(64).max(20);
@@ -316,7 +365,7 @@ impl Dialog {
             .title(Span::styled(format!(" {} ", title), Style::default().fg(border).add_modifier(Modifier::BOLD)));
         let inner = block.inner(area);
 
-        if let Dialog::Input { input, .. } = self {
+        if let Dialog::Input { input, .. } | Dialog::Search { input, .. } = self {
             lines[1] = input.line(inner.width as usize);
         }
 
@@ -391,6 +440,23 @@ mod tests {
         input.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
         assert_eq!(input.text(), "");
         assert_eq!(TextInput::new(".bashrc").cursor_before_extension().cursor, 7);
+    }
+
+    #[test]
+    fn test_search_dialog_mode_and_submit() {
+        let mut dialog = Dialog::search();
+        for c in "nota".chars() {
+            assert_eq!(dialog.handle_key(key(KeyCode::Char(c))), DialogOutcome::Pending);
+        }
+        assert_eq!(dialog.handle_key(key(KeyCode::Enter)), DialogOutcome::Search("nota".into(), SearchMode::Name));
+        dialog.handle_key(key(KeyCode::Tab));
+        assert_eq!(dialog.handle_key(key(KeyCode::Enter)), DialogOutcome::Search("nota".into(), SearchMode::Content));
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+        terminal.draw(|frame| { dialog.render(frame, frame.area(), &Theme::default()); }).unwrap();
+        let text: String = terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+        assert!(text.contains("(•) por contenido"));
+        assert!(text.contains("nota"));
+        assert_eq!(dialog.handle_key(key(KeyCode::Esc)), DialogOutcome::Close);
     }
 
     #[test]

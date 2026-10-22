@@ -71,7 +71,7 @@ pub fn load_preview(path: &Path, max_bytes: usize, max_lines: usize, show_hidden
 
 /// A file is treated as binary if it has a NUL byte or too many invalid UTF-8
 /// sequences in its first bytes.
-fn looks_binary(bytes: &[u8]) -> bool {
+pub(crate) fn looks_binary(bytes: &[u8]) -> bool {
     let sniff = &bytes[..bytes.len().min(SNIFF_BYTES)];
     if sniff.contains(&0) {
         return true;

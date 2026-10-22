@@ -14,6 +14,7 @@ use tlacuache_tui_core::{
     fs::format_bytes,
     history::History,
     preview::{load_preview, PreviewContent},
+    search::{SearchEvent, SearchHandle, SearchMode, SearchOptions, MAX_RESULTS},
     sort::sort_entries,
 };
 
@@ -86,6 +87,26 @@ pub struct PathCompletion {
     pub selected: Option<usize>,
 }
 
+/// Results of a recursive search shown by a tab instead of a folder listing
+pub struct SearchResults {
+    pub query: String,
+    /// The running search, `None` once it ended
+    handle: Option<SearchHandle>,
+    /// Stopped at the result limit
+    pub truncated: bool,
+    /// Stopped with Esc
+    pub cancelled: bool,
+    /// "línea N: texto" of each content match, by path
+    lines: HashMap<String, String>,
+}
+
+impl SearchResults {
+    /// Whether the walk is still going
+    pub fn is_running(&self) -> bool {
+        self.handle.is_some()
+    }
+}
+
 /// Represents a single tab with its content and state
 pub struct TabPage {
     /// Current directory path
@@ -128,6 +149,8 @@ pub struct TabPage {
     icon_first_row: usize,
     /// Listings of the Miller side columns, cleared on reload
     dir_cache: HashMap<PathBuf, Vec<(String, bool)>>,
+    /// Search results listed instead of `current_path` (which is the search root)
+    pub search: Option<SearchResults>,
 }
 
 impl TabPage {
@@ -157,6 +180,7 @@ impl TabPage {
             icon_cols: 1,
             icon_first_row: 0,
             dir_cache: HashMap::new(),
+            search: None,
         };
         let _ = tab.reload();
         tab
@@ -166,6 +190,73 @@ impl TabPage {
     pub fn set_view_mode(&mut self, mode: ViewMode) -> Result<()> {
         self.view_mode = mode;
         Ok(())
+    }
+
+    /// View actually used: search results always show as a detailed list
+    fn view(&self) -> ViewMode {
+        if self.search.is_some() { ViewMode::List } else { self.view_mode }
+    }
+
+    /// Replace the listing with the results of a search for `query` from
+    /// the current folder, run on a background thread
+    pub fn start_search(&mut self, query: String, mode: SearchMode) {
+        let options = SearchOptions::new(self.current_path.clone(), query.clone(), mode, self.show_hidden);
+        self.title = format!("Buscar: {}", query);
+        self.all_files.clear();
+        self.files.clear();
+        self.filter_query.clear();
+        self.marked.clear();
+        self.selected_index = 0;
+        self.load_error = None;
+        *self.table_state.offset_mut() = 0;
+        self.preview.invalidate();
+        self.search = Some(SearchResults {
+            query,
+            handle: Some(SearchHandle::spawn(options)),
+            truncated: false,
+            cancelled: false,
+            lines: HashMap::new(),
+        });
+    }
+
+    /// Add the results that arrived since the last call
+    pub fn poll_search(&mut self) {
+        let Some(search) = self.search.as_mut() else { return };
+        let Some(handle) = &search.handle else { return };
+        let mut changed = false;
+        for event in handle.poll() {
+            match event {
+                SearchEvent::Hits(hits) => {
+                    for hit in hits {
+                        if let Some((number, text)) = hit.line {
+                            search.lines.insert(hit.entry.path.clone(), format!("línea {}: {}", number, text));
+                        }
+                        self.all_files.push(hit.entry);
+                    }
+                    changed = true;
+                }
+                SearchEvent::Done { truncated, cancelled } => {
+                    search.truncated = truncated;
+                    search.cancelled = cancelled;
+                    search.handle = None;
+                    break;
+                }
+            }
+        }
+        if changed {
+            self.apply_filter();
+        }
+    }
+
+    /// Stop a running search (Esc); returns false if none is running
+    pub fn cancel_search(&mut self) -> bool {
+        match self.search.as_ref().and_then(|s| s.handle.as_ref()) {
+            Some(handle) => {
+                handle.cancel();
+                true
+            }
+            None => false,
+        }
     }
 
     /// Currently selected entry
@@ -179,12 +270,12 @@ impl TabPage {
         match (key.code, key.modifiers) {
             (KeyCode::Up, KeyModifiers::NONE) => self.move_vertical(-1),
             (KeyCode::Down, KeyModifiers::NONE) => self.move_vertical(1),
-            (KeyCode::Left, KeyModifiers::NONE) => match self.view_mode {
+            (KeyCode::Left, KeyModifiers::NONE) => match self.view() {
                 ViewMode::Columns => self.go_up()?,
                 ViewMode::Icons => self.move_in_icons(-1, 0),
                 ViewMode::List => {}
             },
-            (KeyCode::Right, KeyModifiers::NONE) => match self.view_mode {
+            (KeyCode::Right, KeyModifiers::NONE) => match self.view() {
                 ViewMode::Columns => self.open_selected()?,
                 ViewMode::Icons => self.move_in_icons(1, 0),
                 ViewMode::List => {}
@@ -201,8 +292,22 @@ impl TabPage {
         Ok(())
     }
 
-    /// Enter the folder under the cursor (files don't open yet)
+    /// Enter the folder under the cursor (files don't open yet). In search
+    /// results a file opens its folder with the file selected.
     pub fn open_selected(&mut self) -> Result<()> {
+        if self.search.is_some() {
+            let Some(entry) = self.selected_entry() else { return Ok(()) };
+            let path = PathBuf::from(&entry.path);
+            if entry.file_type.is_dir() {
+                return self.navigate_to(path);
+            }
+            if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                let name = name.to_string_lossy().to_string();
+                self.navigate_to(parent.to_path_buf())?;
+                self.select_name(&name);
+            }
+            return Ok(());
+        }
         if let Some(entry) = self.selected_entry() {
             if entry.file_type.is_dir() || Path::new(&entry.path).is_dir() {
                 let path = PathBuf::from(&entry.path);
@@ -257,7 +362,7 @@ impl TabPage {
 
     /// Up/Down: one row in the lists, one grid row in the icons view
     fn move_vertical(&mut self, delta: isize) {
-        if self.view_mode == ViewMode::Icons {
+        if self.view() == ViewMode::Icons {
             self.move_in_icons(0, delta);
         } else {
             self.move_selection(delta);
@@ -463,6 +568,8 @@ impl TabPage {
 
     /// Change the current directory without touching the history
     fn set_path(&mut self, path: PathBuf) {
+        // Leaving the results stops their search
+        self.search = None;
         self.title = title_for(&path);
         self.current_path = path;
         self.filter_query.clear();
@@ -530,6 +637,15 @@ impl TabPage {
         self.load_error = None;
         self.preview.invalidate();
         self.dir_cache.clear();
+        if self.search.is_some() {
+            // Search results are not re-run: only entries that disappeared
+            // (deleted, moved, renamed) are dropped
+            self.all_files.retain(|e| Path::new(&e.path).symlink_metadata().is_ok());
+            let all_files = &self.all_files;
+            self.marked.retain(|path| all_files.iter().any(|e| &e.path == path));
+            self.apply_filter();
+            return Ok(());
+        }
         let mut entries = Vec::new();
         let read_dir = match std::fs::read_dir(&self.current_path) {
             Ok(read_dir) => read_dir,
@@ -553,27 +669,7 @@ impl TabPage {
             let Ok(metadata) = entry.metadata() else {
                 continue;
             };
-            let file_type = FileType::from_file_type(metadata.file_type());
-            // Treat symlinks to directories as directories for sorting/navigation
-            let is_dir_link = file_type == FileType::Symlink && path.is_dir();
-
-            entries.push(FileEntry {
-                id: uuid::Uuid::new_v4(),
-                name: file_name.clone(),
-                path: path.to_string_lossy().to_string(),
-                size: if file_type == FileType::File { metadata.len() } else { 0 },
-                modified: OffsetDateTime::from(
-                    metadata.modified().unwrap_or_else(|_| std::time::SystemTime::now()),
-                ),
-                created: metadata.created().ok().map(OffsetDateTime::from),
-                file_type: if is_dir_link { FileType::Directory } else { file_type },
-                is_hidden: file_name.starts_with('.'),
-                mime_type: None,
-                mode: None,
-                owner: None,
-                group: None,
-                inode: None,
-            });
+            entries.push(FileEntry::from_metadata(file_name, &path, &metadata));
         }
 
         sort_entries(&mut entries, true);
@@ -641,7 +737,7 @@ impl TabPage {
 
     /// Render the file list in the tab's view mode (no border; the panel draws it)
     pub fn render_file_list(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme) {
-        match self.view_mode {
+        match self.view() {
             ViewMode::List => self.render_table(frame, area, focused, theme, true),
             ViewMode::Columns => self.render_miller(frame, area, focused, theme),
             ViewMode::Icons => self.render_icons(frame, area, focused, theme),
@@ -654,7 +750,14 @@ impl TabPage {
             return false;
         }
         {
-            let (msg, style) = if let Some(err) = &self.load_error {
+            let (msg, style) = if let Some(search) = &self.search {
+                let msg = if search.handle.is_some() {
+                    "Buscando…".to_string()
+                } else {
+                    format!("Sin resultados para «{}»", search.query)
+                };
+                (msg, fg(theme.foreground_inactive))
+            } else if let Some(err) = &self.load_error {
                 (format!("No se pudo leer la carpeta: {}", err), fg(theme.colors.error))
             } else if !self.filter_query.is_empty() {
                 (format!("Sin coincidencias para «{}»", self.filter_query), fg(theme.foreground_inactive))
@@ -688,10 +791,13 @@ impl TabPage {
                 let is_dir = entry.file_type.is_dir();
                 let marked = self.marked.contains(&entry.path);
                 let name_style = entry_style(entry, marked, theme);
-                let name = Line::from(vec![
+                let mut name = Line::from(vec![
                     Span::styled(format!("{} ", entry_glyph(entry, marked)), name_style),
                     Span::styled(entry.name.clone(), name_style),
                 ]);
+                if let Some(line) = self.search.as_ref().and_then(|s| s.lines.get(&entry.path)) {
+                    name.push_span(Span::styled(format!("  {}", line), fg(theme.foreground_inactive)));
+                }
                 if !details {
                     return Row::new(vec![Cell::from(name)]);
                 }
@@ -860,7 +966,29 @@ impl TabPage {
     /// Render the one-line status bar of the panel
     pub fn render_status(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
         let dim = fg(theme.foreground_inactive);
-        let mut spans = vec![Span::styled(format!(" {}", count_label(self.all_files.len())), dim)];
+        let mut spans = match &self.search {
+            Some(search) => {
+                let count = results_label(self.all_files.len());
+                let mut spans = vec![Span::styled(
+                    if search.handle.is_some() {
+                        format!(" Buscando… {}", count)
+                    } else if search.cancelled {
+                        format!(" Búsqueda detenida · {}", count)
+                    } else {
+                        format!(" {}", count)
+                    },
+                    dim,
+                )];
+                if search.truncated {
+                    spans.push(Span::styled(
+                        format!(" · límite de {} resultados alcanzado", MAX_RESULTS),
+                        fg(theme.colors.warning),
+                    ));
+                }
+                spans
+            }
+            None => vec![Span::styled(format!(" {}", count_label(self.all_files.len())), dim)],
+        };
         if !self.filter_query.is_empty() {
             spans.push(Span::styled(" · filtro ", dim));
             spans.push(Span::styled(
@@ -958,6 +1086,11 @@ pub fn count_label(n: usize) -> String {
     } else {
         format!("{} elementos", n)
     }
+}
+
+/// "1 resultado" / "N resultados"
+fn results_label(n: usize) -> String {
+    if n == 1 { "1 resultado".to_string() } else { format!("{} resultados", n) }
 }
 
 /// Tab title for a path (its last component, or "/")
@@ -1169,6 +1302,101 @@ mod tests {
         tab.marked.insert(dir.path().join("b10.txt").to_string_lossy().to_string());
         tab.refresh(false).unwrap();
         assert!(!tab.marked.iter().any(|p| p.ends_with("b10.txt")));
+    }
+
+    /// Poll until the search of `tab` ends
+    fn finish_search(tab: &mut TabPage) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while tab.search.as_ref().is_some_and(|s| s.handle.is_some()) {
+            assert!(std::time::Instant::now() < deadline, "search did not finish");
+            tab.poll_search();
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn test_search_results_enter_marks_and_reload() {
+        let dir = temp_tree();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir(root.join("zeta/b-dentro")).unwrap();
+        fs::write(root.join("zeta/b-nota.md"), "hola").unwrap();
+        let mut tab = TabPage::new(root.clone());
+        tab.view_mode = ViewMode::Columns;
+        tab.start_search("B".into(), SearchMode::Name);
+        assert_eq!(tab.title, "Buscar: B");
+        finish_search(&mut tab);
+        assert_eq!(names(&tab), ["b10.txt", "b2.txt", "zeta/b-dentro", "zeta/b-nota.md"]);
+        assert_eq!(tab.current_path, root);
+
+        // Marks give absolute paths from several folders
+        tab.toggle_mark();
+        tab.select_index(3);
+        tab.toggle_mark();
+        assert_eq!(tab.operation_targets(), [root.join("b10.txt"), root.join("zeta/b-nota.md")]);
+
+        // Entries that disappear are dropped on refresh; the search is not re-run
+        fs::remove_file(root.join("b2.txt")).unwrap();
+        tab.refresh(false).unwrap();
+        assert_eq!(names(&tab), ["b10.txt", "zeta/b-dentro", "zeta/b-nota.md"]);
+        assert_eq!(tab.marked.len(), 2);
+
+        // Left does not leave the results; Enter on a file opens its folder with it selected
+        use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+        tab.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE)).unwrap();
+        assert!(tab.search.is_some());
+        tab.select_index(2);
+        tab.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        assert!(tab.search.is_none());
+        assert_eq!(tab.current_path, root.join("zeta"));
+        assert_eq!(tab.selected_entry().unwrap().name, "b-nota.md");
+        assert_eq!(tab.title, "zeta");
+        assert!(tab.marked.is_empty());
+
+        // Enter on a folder opens it
+        tab.start_search("dentro".into(), SearchMode::Name);
+        finish_search(&mut tab);
+        tab.open_selected().unwrap();
+        assert_eq!(tab.current_path, root.join("zeta/b-dentro"));
+    }
+
+    #[test]
+    fn test_content_search_status_and_cancel() {
+        let dir = temp_tree();
+        fs::write(dir.path().join("Alfa/carta.txt"), "Querida Ana:\nTe escribo\n").unwrap();
+        let mut tab = TabPage::new(dir.path().to_path_buf());
+        tab.start_search("ESCRIBO".into(), SearchMode::Content);
+        finish_search(&mut tab);
+        assert_eq!(names(&tab), ["Alfa/carta.txt"]);
+        let path = dir.path().join("Alfa/carta.txt").to_string_lossy().to_string();
+        assert_eq!(tab.search.as_ref().unwrap().lines[&path], "línea 2: Te escribo");
+
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 3)).unwrap();
+        let theme = Theme::default();
+        let mut draw = |tab: &mut TabPage| {
+            terminal
+                .draw(|frame| {
+                    let area = frame.area();
+                    tab.render_file_list(frame, Rect::new(0, 0, 80, 2), true, &theme);
+                    tab.render_status(frame, Rect::new(0, 2, area.width, 1), &theme);
+                })
+                .unwrap();
+            terminal.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>()
+        };
+        let text = draw(&mut tab);
+        assert!(text.contains("Alfa/carta.txt  línea 2: Te escribo"), "{text}");
+        assert!(text.contains(" 1 resultado"));
+
+        // Cancelling: nothing running afterwards, and the status says so
+        tab.start_search("x".into(), SearchMode::Name);
+        assert!(draw(&mut tab).contains("Buscando…"));
+        assert!(tab.cancel_search());
+        finish_search(&mut tab);
+        assert!(!tab.cancel_search());
+        let search = tab.search.as_ref().unwrap();
+        // The walk may have finished before the cancel arrived
+        if search.cancelled {
+            assert!(draw(&mut tab).contains("Búsqueda detenida"));
+        }
     }
 
     #[test]
