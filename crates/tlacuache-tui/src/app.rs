@@ -7,6 +7,7 @@ use tracing::debug;
 
 use tlacuache_tui_core::{
     bulk_rename,
+    clipboard::{self, FileClipboard, SystemTool},
     config::{Config, TerminalConfig, ViewMode},
     keymap::{Action, KeyMap},
     fs::ops_runner::{self, OpRequest},
@@ -110,6 +111,12 @@ pub struct App {
     last_click: Option<(std::time::Instant, usize, usize)>,
     /// Reloads the config file when it changes (set by `watch_config`)
     config_watch: Option<ConfigWatch>,
+    /// Entries copied or cut with Ctrl+C / Ctrl+X, shared by every tab
+    pub clipboard: Option<FileClipboard>,
+    /// Paths of the cut entries, drawn dimmed
+    pub cut_paths: std::collections::HashSet<String>,
+    /// Tool that mirrors the clipboard to the system one, if any
+    system_clipboard: Option<SystemTool>,
 }
 
 impl App {
@@ -172,6 +179,10 @@ impl App {
             sidebar_drag: None,
             last_click: None,
             config_watch: None,
+            clipboard: None,
+            cut_paths: Default::default(),
+            // Tests must never touch the user's real clipboard
+            system_clipboard: if cfg!(test) { None } else { clipboard::system_tool() },
         })
     }
 
@@ -524,6 +535,9 @@ impl App {
             }
             Action::CopyToPanel => self.request_transfer(false),
             Action::MoveToPanel => self.request_transfer(true),
+            Action::CopyFiles => self.copy_to_clipboard(false),
+            Action::CutFiles => self.copy_to_clipboard(true),
+            Action::PasteFiles => self.paste_clipboard(),
             Action::Rename => self.request_rename(),
             Action::NewDirectory => self.request_mkdir(),
             Action::NewFile => self.request_new_file(),
@@ -729,6 +743,64 @@ impl App {
         ));
     }
 
+    /// Ctrl+C / Ctrl+X: put the marked entries (or the one under the cursor)
+    /// in the clipboard
+    fn copy_to_clipboard(&mut self, cut: bool) {
+        let tab = self.active_panel_mut().active_tab_mut();
+        let paths = tab.operation_targets();
+        if paths.is_empty() {
+            self.set_status("No hay nada seleccionado".to_string());
+            return;
+        }
+        tab.clear_marks();
+        if let Some(tool) = self.system_clipboard {
+            clipboard::write_system(tool, &paths);
+        }
+        let verb = match (cut, paths.len()) {
+            (false, 1) => "copiado",
+            (false, _) => "copiados",
+            (true, 1) => "cortado",
+            (true, _) => "cortados",
+        };
+        self.set_status(format!("{} {} al portapapeles", count_label(paths.len()), verb));
+        self.set_clipboard(Some(FileClipboard { paths, cut }));
+    }
+
+    fn set_clipboard(&mut self, clipboard: Option<FileClipboard>) {
+        self.cut_paths = match &clipboard {
+            Some(FileClipboard { paths, cut: true }) => paths.iter().map(|p| p.to_string_lossy().to_string()).collect(),
+            _ => Default::default(),
+        };
+        self.clipboard = clipboard;
+    }
+
+    /// Ctrl+V: copy or move the clipboard entries into the active tab's folder;
+    /// with nothing copied here, take the files of the system clipboard
+    fn paste_clipboard(&mut self) {
+        let dest_dir = self.active_panel().active_tab().current_path.clone();
+        let FileClipboard { paths: sources, cut } = match (&self.clipboard, self.system_clipboard) {
+            (Some(clipboard), _) => clipboard.clone(),
+            (None, Some(tool)) => FileClipboard {
+                paths: clipboard::read_system(tool, std::time::Duration::from_millis(200)),
+                cut: false,
+            },
+            (None, None) => FileClipboard { paths: Vec::new(), cut: false },
+        };
+        if sources.is_empty() {
+            self.set_status("El portapapeles está vacío".to_string());
+            return;
+        }
+        if cut && sources.iter().all(|p| p.parent() == Some(dest_dir.as_path())) {
+            self.set_status("El destino es la misma carpeta".to_string());
+            return;
+        }
+        self.ops.enqueue(if cut {
+            OpRequest::Move { sources, dest_dir }
+        } else {
+            OpRequest::Copy { sources, dest_dir }
+        });
+    }
+
     /// Shift+Supr always asks for explicit permanent-delete confirmation.
     fn request_delete(&mut self) {
         let sources = self.active_panel().active_tab().operation_targets();
@@ -846,6 +918,14 @@ impl App {
             match event {
                 OpsEvent::Conflict(info) => self.pending_conflict = Some(info),
                 OpsEvent::Finished(request, report) => {
+                    // A pasted cut empties the clipboard once the move is done
+                    if let (OpRequest::Move { sources, .. }, Some(FileClipboard { paths, cut: true })) =
+                        (&request, &self.clipboard)
+                    {
+                        if sources == paths {
+                            self.set_clipboard(None);
+                        }
+                    }
                     self.refresh_all();
                     self.set_status(ops_panel::summarize(&request, &report));
                 }
@@ -2413,5 +2493,83 @@ mod tests {
         press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         draw(&mut app);
         assert!(app.modal_area.is_none());
+    }
+
+    #[test]
+    fn clipboard_copy_paste_and_paste_in_place() {
+        let (mut app, dir) = app_with(&[]);
+        let sub = dir.path().join("sub");
+        std::fs::write(sub.join("nota.txt"), "abc").unwrap();
+        app.active_panel_mut().active_tab_mut().select_name("nota.txt");
+        press(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert_eq!(app.status_message.as_deref(), Some("1 elemento copiado al portapapeles"));
+        assert!(app.cut_paths.is_empty());
+
+        app.navigate_to(sub.join("carpeta")).unwrap();
+        press(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
+        wait_for_app(&mut app, |app| !app.ops.is_busy());
+        assert_eq!(std::fs::read_to_string(sub.join("carpeta/nota.txt")).unwrap(), "abc");
+        assert!(sub.join("nota.txt").exists());
+        assert!(app.clipboard.is_some(), "a copy can be pasted again");
+
+        // Pasting where the original is makes a renamed copy without asking
+        app.navigate_to(sub.clone()).unwrap();
+        press(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
+        wait_for_app(&mut app, |app| !app.ops.is_busy());
+        assert!(app.dialog.is_none());
+        assert_eq!(std::fs::read_to_string(sub.join("nota (2).txt")).unwrap(), "abc");
+    }
+
+    #[test]
+    fn clipboard_cut_dims_entries_and_paste_moves_and_empties_it() {
+        use crate::ui::theme::color;
+        let (mut app, dir) = app_with(&[]);
+        let sub = dir.path().join("sub");
+        let tab = app.active_panel_mut().active_tab_mut();
+        tab.select_name("nota.txt");
+        tab.toggle_mark();
+        tab.select_name("carpeta");
+        tab.toggle_mark();
+        press(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
+        assert_eq!(app.status_message.as_deref(), Some("2 elementos cortados al portapapeles"));
+        assert!(!app.active_panel_mut().active_tab_mut().clear_marks());
+        assert_eq!(app.cut_paths.len(), 2);
+
+        // The cut entry off the cursor is drawn dimmed
+        app.active_panel_mut().active_tab_mut().select_name("carpeta");
+        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        terminal.draw(|frame| app.render(frame)).unwrap();
+        let cells = &terminal.backend().buffer().content;
+        let start = cells
+            .windows(8)
+            .position(|w| w.iter().map(|c| c.symbol()).collect::<String>() == "nota.txt")
+            .unwrap();
+        assert_eq!(cells[start].fg, color(app.theme.foreground_inactive));
+
+        // Same folder: nothing to do
+        press(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
+        assert_eq!(app.status_message.as_deref(), Some("El destino es la misma carpeta"));
+        assert!(!app.ops.is_busy());
+
+        app.navigate_to(dir.path().to_path_buf()).unwrap();
+        press(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
+        wait_for_app(&mut app, |app| !app.ops.is_busy() && app.clipboard.is_none());
+        assert!(dir.path().join("nota.txt").exists() && dir.path().join("carpeta").is_dir());
+        assert!(!sub.join("nota.txt").exists() && !sub.join("carpeta").exists());
+        assert!(app.cut_paths.is_empty());
+    }
+
+    #[test]
+    fn clipboard_empty_paste_and_terminal_keeps_ctrl_keys() {
+        let (mut app, _dir) = app_with(&[]);
+        press(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
+        assert_eq!(app.status_message.as_deref(), Some("El portapapeles está vacío"));
+        assert!(!app.ops.is_busy());
+
+        // With the embedded terminal focused Ctrl+C belongs to the shell
+        app.active_panel_mut().active_tab_mut().select_name("nota.txt");
+        app.focus = FocusArea::Terminal;
+        press(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
+        assert!(app.clipboard.is_none());
     }
 }

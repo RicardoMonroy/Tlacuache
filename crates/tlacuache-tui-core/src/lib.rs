@@ -5,6 +5,7 @@
 
 pub mod age;
 pub mod bulk_rename;
+pub mod clipboard;
 pub mod complete;
 pub mod config;
 pub mod entry;

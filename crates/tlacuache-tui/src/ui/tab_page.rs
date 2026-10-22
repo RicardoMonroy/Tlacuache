@@ -651,12 +651,13 @@ impl TabPage {
         Ok(())
     }
 
-    /// Render the file list in the tab's view mode (no border; the panel draws it)
-    pub fn render_file_list(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme) {
+    /// Render the file list in the tab's view mode (no border; the panel
+    /// draws it); `cut` entries are dimmed
+    pub fn render_file_list(&mut self, frame: &mut Frame, area: Rect, focused: bool, cut: &HashSet<String>, theme: &Theme) {
         match self.view_mode {
-            ViewMode::List => self.render_table(frame, area, focused, theme, true),
-            ViewMode::Columns => self.render_miller(frame, area, focused, theme),
-            ViewMode::Icons => self.render_icons(frame, area, focused, theme),
+            ViewMode::List => self.render_table(frame, area, focused, cut, theme, true),
+            ViewMode::Columns => self.render_miller(frame, area, focused, cut, theme),
+            ViewMode::Icons => self.render_icons(frame, area, focused, cut, theme),
         }
     }
 
@@ -680,7 +681,7 @@ impl TabPage {
 
     /// The detailed table (`details`) or a names-only table without header
     /// (the active Miller column)
-    fn render_table(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme, details: bool) {
+    fn render_table(&mut self, frame: &mut Frame, area: Rect, focused: bool, cut: &HashSet<String>, theme: &Theme, details: bool) {
         let header_rows = u16::from(details);
         self.page_size = area.height.saturating_sub(header_rows + 1).max(1) as usize;
         self.hits = ListHits::Table { area, header: header_rows };
@@ -699,7 +700,7 @@ impl TabPage {
             .map(|entry| {
                 let is_dir = entry.file_type.is_dir();
                 let marked = self.marked.contains(&entry.path);
-                let name_style = entry_style(entry, marked, theme);
+                let name_style = entry_style(entry, marked, cut.contains(&entry.path), theme);
                 let name = Line::from(vec![
                     Span::styled(format!("{} ", entry_glyph(entry, marked)), name_style),
                     Span::styled(entry.name.clone(), name_style),
@@ -751,7 +752,7 @@ impl TabPage {
     }
 
     /// Columns view: ancestors | current folder | folder under the cursor
-    fn render_miller(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme) {
+    fn render_miller(&mut self, frame: &mut Frame, area: Rect, focused: bool, cut: &HashSet<String>, theme: &Theme) {
         let depth = self.current_path.ancestors().count().saturating_sub(1);
         let layout = miller_layout(area.width, depth);
         let separator = Block::default().borders(Borders::RIGHT).border_style(fg(theme.border_normal()));
@@ -779,7 +780,7 @@ impl TabPage {
             frame.render_widget(separator.clone(), active);
             active = separator.inner(active);
         }
-        self.render_table(frame, active, focused, theme, false);
+        self.render_table(frame, active, focused, cut, theme, false);
 
         let right = Rect::new(x + layout.active, area.y, layout.right, area.height);
         if layout.right > 0 {
@@ -833,7 +834,7 @@ impl TabPage {
     }
 
     /// Icons view: a grid of cells with the glyph and up to two lines of name
-    fn render_icons(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme) {
+    fn render_icons(&mut self, frame: &mut Frame, area: Rect, focused: bool, cut: &HashSet<String>, theme: &Theme) {
         let cols = grid_columns(area.width);
         let rows = (area.height / CELL_HEIGHT).max(1) as usize;
         self.icon_cols = cols;
@@ -854,7 +855,7 @@ impl TabPage {
             let style = if index == self.selected_index {
                 highlight_style(focused, theme)
             } else {
-                entry_style(entry, marked, theme)
+                entry_style(entry, marked, cut.contains(&entry.path), theme)
             };
             // Leave a one-cell gap between cells
             let inner = Rect::new(cell.x, cell.y, cell.width.saturating_sub(1), cell.height);
@@ -936,10 +937,12 @@ impl TabPage {
     }
 }
 
-/// Style of an entry's name: marked, folder, link or plain file
-fn entry_style(entry: &FileEntry, marked: bool, theme: &Theme) -> Style {
+/// Style of an entry's name: marked, cut, folder, link or plain file
+fn entry_style(entry: &FileEntry, marked: bool, cut: bool, theme: &Theme) -> Style {
     if marked {
         fg(theme.files.marked).add_modifier(Modifier::BOLD)
+    } else if cut {
+        fg(theme.foreground_inactive)
     } else if entry.file_type.is_dir() {
         fg(theme.files.directory).add_modifier(Modifier::BOLD)
     } else if entry.file_type == FileType::Symlink {
