@@ -11,7 +11,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::Paragraph,
+    widgets::{Paragraph, Wrap},
     Frame,
 };
 use syntect::easy::HighlightLines;
@@ -22,6 +22,7 @@ use crate::ui::theme::fg;
 use tlacuache_tui_core::theme::Theme as UiTheme;
 use tlacuache_tui_core::entry::FileType;
 use tlacuache_tui_core::fs::format_bytes;
+use tlacuache_tui_core::preview::text::sanitize_line;
 use tlacuache_tui_core::preview::{load_preview, PreviewContent};
 
 /// Wait this long after the selection changes before loading
@@ -30,18 +31,32 @@ const DEBOUNCE: Duration = Duration::from_millis(120);
 const MAX_LINES: usize = 500;
 /// Theme used until preview colors are derived from the UI theme
 const SYNTAX_THEME: &str = "base16-ocean.dark";
+/// Theme used when the UI background is light
+const SYNTAX_THEME_LIGHT: &str = "InspiredGitHub";
+/// Lines kept from a PDF's text
+const MAX_PDF_LINES: usize = 500;
 
 fn syntax_set() -> &'static SyntaxSet {
     static SET: OnceLock<SyntaxSet> = OnceLock::new();
     SET.get_or_init(SyntaxSet::load_defaults_nonewlines)
 }
 
-fn syntax_theme() -> &'static Theme {
-    static THEME: OnceLock<Theme> = OnceLock::new();
-    THEME.get_or_init(|| {
-        let mut themes = ThemeSet::load_defaults().themes;
-        themes.remove(SYNTAX_THEME).unwrap_or_default()
-    })
+/// Syntax theme readable on a dark or a light background
+fn syntax_theme(dark: bool) -> &'static Theme {
+    static DARK: OnceLock<Theme> = OnceLock::new();
+    static LIGHT: OnceLock<Theme> = OnceLock::new();
+    let (cell, name) = if dark { (&DARK, SYNTAX_THEME) } else { (&LIGHT, SYNTAX_THEME_LIGHT) };
+    cell.get_or_init(|| ThemeSet::load_defaults().themes.remove(name).unwrap_or_default())
+}
+
+/// Whether the UI theme's background is dark (the terminal default counts as dark)
+pub(crate) fn is_dark(theme: &UiTheme) -> bool {
+    use tlacuache_tui_core::theme::ThemeColor;
+    match theme.background {
+        ThemeColor::Rgb(r, g, b) => (0.2126 * r as f64 + 0.7152 * g as f64 + 0.0722 * b as f64) < 128.0,
+        ThemeColor::Ansi(n) => !matches!(n, 7 | 15),
+        ThemeColor::Reset => true,
+    }
 }
 
 /// Preview ready to draw
@@ -52,6 +67,8 @@ struct Rendered {
     footer: Option<String>,
     /// Syntax name, e.g. "Rust"
     syntax: Option<String>,
+    /// Wrap long lines when drawing (prose: Markdown, PDF text)
+    wrap: bool,
 }
 
 struct LoadResult {
@@ -65,6 +82,8 @@ struct LoadResult {
 struct Target {
     path: PathBuf,
     show_hidden: bool,
+    /// Theme the preview was drawn with: a theme change redraws it
+    theme: String,
 }
 
 /// Preview state of a tab
@@ -109,7 +128,7 @@ impl PreviewPane {
 
     /// Set the selected entry, poll the background load and start a new one when due
     fn update(&mut self, path: Option<&Path>, show_hidden: bool, max_bytes: usize, theme: &UiTheme) {
-        let target = path.map(|p| Target { path: p.to_path_buf(), show_hidden });
+        let target = path.map(|p| Target { path: p.to_path_buf(), show_hidden, theme: theme.name.clone() });
         if target != self.target {
             self.target = target;
             self.changed_at = Instant::now();
@@ -135,6 +154,10 @@ impl PreviewPane {
             self.rx = Some(rx);
             self.requested = Some(target.clone());
             std::thread::spawn(move || {
+                if let Some(rendered) = render_special(&target.path, max_bytes, &theme) {
+                    let _ = tx.send(LoadResult { generation, path: target.path, rendered });
+                    return;
+                }
                 let content = load_preview(&target.path, max_bytes, MAX_LINES, target.show_hidden);
                 let is_dir = matches!(content, PreviewContent::Directory { .. });
                 let rendered = render_content(&target.path, content, &theme);
@@ -184,12 +207,24 @@ impl PreviewPane {
             return;
         };
 
-        let mut lines: Vec<Line> = rendered.lines.iter().take(area.height as usize).cloned().collect();
         let footer = match (&rendered.syntax, &rendered.footer) {
             (Some(s), Some(f)) => Some(format!("{} · {}", s, f)),
             (Some(s), None) => Some(s.clone()),
             (None, f) => f.clone(),
         };
+        if rendered.wrap {
+            // Prose: wrap to the width, footer on the last row
+            let reserve = u16::from(footer.is_some() && area.height > 1);
+            let body = Rect { height: area.height - reserve, ..area };
+            let lines: Vec<Line> = rendered.lines.iter().take(area.height as usize).cloned().collect();
+            frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
+            if let (Some(footer), 1) = (footer, reserve) {
+                let row = Rect { y: area.bottom() - 1, height: 1, ..area };
+                frame.render_widget(Paragraph::new(Span::styled(footer, dim.add_modifier(Modifier::ITALIC))), row);
+            }
+            return;
+        }
+        let mut lines: Vec<Line> = rendered.lines.iter().take(area.height as usize).cloned().collect();
         // Reserve the last row for the footer when the content fills the area
         if let Some(footer) = footer {
             if lines.len() >= area.height as usize && area.height > 1 {
@@ -226,6 +261,74 @@ fn folder_size(dir: &Path, stop: &dyn Fn() -> bool) -> Option<(u64, usize)> {
     Some(total)
 }
 
+/// Previews that are not plain text or folders: Markdown, PDF, images,
+/// audio and video. `None` means "use the regular preview"
+fn render_special(path: &Path, max_bytes: usize, theme: &UiTheme) -> Option<Rendered> {
+    use tlacuache_tui_core::preview::external::{self, ExternalError};
+    if !path.is_file() {
+        return None;
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let mime = mime_guess::from_path(path).first();
+    let top = mime.as_ref().map(|m| m.type_().as_str().to_string()).unwrap_or_default();
+    let size = std::fs::metadata(path).map(|m| format_bytes(m.len())).unwrap_or_default();
+    let dim = fg(theme.foreground_inactive);
+    let rows = |rows: Vec<(String, String)>, footer: Option<String>| Rendered {
+        lines: rows
+            .into_iter()
+            .map(|(label, value)| {
+                Line::from(vec![Span::styled(format!("{:<11}", label), dim), Span::raw(sanitize_line(&value))])
+            })
+            .collect(),
+        footer,
+        syntax: None,
+        wrap: false,
+    };
+    let note = |text: String| Rendered { lines: vec![Line::styled(text, dim)], footer: None, syntax: None, wrap: true };
+
+    if ext == "md" || ext == "markdown" {
+        let PreviewContent::Text(text) = load_preview(path, max_bytes, MAX_LINES, false) else { return None };
+        let footer = text.truncated.then(|| "[truncado]".to_string());
+        let lines = crate::ui::markdown::render(&text.lines.join("\n"), theme, is_dark(theme));
+        return Some(Rendered { lines, footer, syntax: Some("Markdown".into()), wrap: true });
+    }
+    if ext == "pdf" {
+        return Some(match external::run_with_timeout(external::pdf_command(path), external::TIMEOUT, max_bytes) {
+            Ok(out) => {
+                let text = String::from_utf8_lossy(&out);
+                let lines: Vec<Line> =
+                    text.lines().take(MAX_PDF_LINES).map(|l| Line::from(sanitize_line(l))).collect();
+                Rendered { lines, footer: Some(format!("PDF · {}", size)), syntax: None, wrap: true }
+            }
+            Err(ExternalError::Missing) => note(format!("PDF · {} · instala poppler (pdftotext) para ver el texto", size)),
+            Err(ExternalError::Timeout) => note(format!("PDF · {} · pdftotext tardó demasiado", size)),
+            Err(ExternalError::Failed(e)) => note(format!("PDF · {} · no se pudo leer: {}", size, e)),
+        });
+    }
+    if top == "image" {
+        let kind = mime.map(|m| m.subtype().as_str().to_uppercase()).unwrap_or_default();
+        let mut info = vec![("Imagen".to_string(), kind)];
+        // Only the header is read, never the whole image
+        if let Ok((w, h)) = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string()).and_then(|r| r.into_dimensions().map_err(|e| e.to_string())) {
+            info.push(("Dimensiones".to_string(), format!("{}×{} px", w, h)));
+        }
+        info.push(("Tamaño".to_string(), size));
+        return Some(rows(info, None));
+    }
+    if top == "audio" || top == "video" {
+        let kind = if top == "audio" { "Audio" } else { "Video" };
+        let out = external::run_with_timeout(external::ffprobe_command(path), external::TIMEOUT, 1 << 20);
+        return Some(match out.ok().and_then(|o| external::describe_media(&String::from_utf8_lossy(&o))) {
+            Some(mut info) => {
+                info.push(("Tamaño".to_string(), size));
+                rows(info, None)
+            }
+            None => rows(vec![(kind.to_string(), size)], Some("instala ffmpeg (ffprobe) para ver los detalles".into())),
+        });
+    }
+    None
+}
+
 /// Turn loaded content into styled lines (runs in the worker thread)
 fn render_content(path: &Path, content: PreviewContent, theme: &UiTheme) -> Rendered {
     let dim = fg(theme.foreground_inactive);
@@ -233,13 +336,14 @@ fn render_content(path: &Path, content: PreviewContent, theme: &UiTheme) -> Rend
         lines: vec![Line::from(Span::styled(text, style))],
         footer: None,
         syntax: None,
+        wrap: false,
     };
 
     match content {
         PreviewContent::Text(text) => {
             let footer = text.truncated.then(|| "[truncado]".to_string());
-            let (lines, syntax) = highlight(path, &text.lines);
-            Rendered { lines, footer, syntax }
+            let (lines, syntax) = highlight(path, &text.lines, is_dark(theme));
+            Rendered { lines, footer, syntax, wrap: false }
         }
         PreviewContent::Empty => message("(archivo vacío)".to_string(), dim),
         PreviewContent::Binary => message("Archivo binario: sin vista previa".to_string(), dim),
@@ -260,25 +364,40 @@ fn render_content(path: &Path, content: PreviewContent, theme: &UiTheme) -> Rend
             if lines.is_empty() {
                 lines.push(Line::from(Span::styled("(carpeta vacía)", dim)));
             }
-            Rendered { lines, footer: Some(count_label(total)), syntax: None }
+            Rendered { lines, footer: Some(count_label(total)), syntax: None, wrap: false }
         }
     }
 }
 
 /// Highlight lines with syntect; plain text when no syntax matches
-fn highlight(path: &Path, lines: &[String]) -> (Vec<Line<'static>>, Option<String>) {
+fn highlight(path: &Path, lines: &[String], dark: bool) -> (Vec<Line<'static>>, Option<String>) {
     let set = syntax_set();
     let syntax = set
         .find_syntax_for_file(path)
         .ok()
         .flatten()
         .or_else(|| lines.first().and_then(|l| set.find_syntax_by_first_line(l)));
+    highlight_with(syntax, lines, dark)
+}
 
+/// Highlight a fenced code block by its language tag (`rust`, `py`…)
+pub(crate) fn highlight_lang(lang: &str, lines: &[String], dark: bool) -> Vec<Line<'static>> {
+    let set = syntax_set();
+    let syntax = (!lang.is_empty()).then(|| set.find_syntax_by_token(lang)).flatten();
+    highlight_with(syntax, lines, dark).0
+}
+
+fn highlight_with(
+    syntax: Option<&syntect::parsing::SyntaxReference>,
+    lines: &[String],
+    dark: bool,
+) -> (Vec<Line<'static>>, Option<String>) {
+    let set = syntax_set();
     let Some(syntax) = syntax.filter(|s| s.name != "Plain Text") else {
         return (lines.iter().map(|l| Line::from(l.clone())).collect(), None);
     };
 
-    let mut highlighter = HighlightLines::new(syntax, syntax_theme());
+    let mut highlighter = HighlightLines::new(syntax, syntax_theme(dark));
     let styled = lines
         .iter()
         .map(|line| match highlighter.highlight_line(line, set) {
@@ -303,14 +422,14 @@ mod tests {
 
     #[test]
     fn test_highlight_detects_rust() {
-        let (lines, syntax) = highlight(Path::new("main.rs"), &["fn main() {}".to_string()]);
+        let (lines, syntax) = highlight(Path::new("main.rs"), &["fn main() {}".to_string()], true);
         assert_eq!(syntax.as_deref(), Some("Rust"));
         assert!(lines[0].spans.len() > 1);
     }
 
     #[test]
     fn test_plain_text_has_no_syntax() {
-        let (lines, syntax) = highlight(Path::new("notas.txt"), &["hola".to_string()]);
+        let (lines, syntax) = highlight(Path::new("notas.txt"), &["hola".to_string()], true);
         assert_eq!(syntax, None);
         assert_eq!(lines[0].spans[0].content, "hola");
     }
@@ -346,6 +465,52 @@ mod tests {
             assert!(Instant::now() < deadline, "footer: {footer}");
             std::thread::sleep(Duration::from_millis(10));
         }
+    }
+
+    #[test]
+    fn dark_and_light_backgrounds_pick_different_syntax_colors() {
+        use tlacuache_tui_core::theme::ThemeColor;
+        let mut theme = UiTheme::default();
+        theme.background = ThemeColor::Rgb(245, 246, 248);
+        assert!(!is_dark(&theme));
+        theme.background = ThemeColor::Rgb(46, 52, 64);
+        assert!(is_dark(&theme));
+        theme.background = ThemeColor::Ansi(15);
+        assert!(!is_dark(&theme));
+        let code = ["fn main() {}".to_string()];
+        let color = |dark| highlight(Path::new("a.rs"), &code, dark).0[0].spans[0].style.fg;
+        assert_ne!(color(true), color(false));
+    }
+
+    #[test]
+    fn special_previews_for_images_markdown_and_unreadable_pdfs() {
+        let dir = tempfile::tempdir().unwrap();
+        let theme = UiTheme::default();
+        let text = |r: &Rendered| -> Vec<String> {
+            r.lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect()
+        };
+
+        let png = dir.path().join("foto.png");
+        image::RgbImage::new(3, 2).save(&png).unwrap();
+        let image = render_special(&png, 1 << 20, &theme).unwrap();
+        assert!(text(&image).iter().any(|l| l.contains("3×2 px")), "{:?}", text(&image));
+
+        let md = dir.path().join("LEEME.md");
+        std::fs::write(&md, "# Hola\n\n- uno\n").unwrap();
+        let markdown = render_special(&md, 1 << 20, &theme).unwrap();
+        assert!(markdown.wrap);
+        assert_eq!(text(&markdown)[0], "Hola");
+
+        // Not a real PDF: a readable message, never a crash or a hang
+        let pdf = dir.path().join("-falso.pdf");
+        std::fs::write(&pdf, "no es pdf").unwrap();
+        let rendered = render_special(&pdf, 1 << 20, &theme).unwrap();
+        assert!(text(&rendered)[0].starts_with("PDF") || rendered.footer.as_deref().is_some_and(|f| f.starts_with("PDF")));
+
+        // Plain text files keep the regular preview
+        let txt = dir.path().join("a.txt");
+        std::fs::write(&txt, "hola").unwrap();
+        assert!(render_special(&txt, 1 << 20, &theme).is_none());
     }
 
     #[test]

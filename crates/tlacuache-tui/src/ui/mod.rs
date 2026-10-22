@@ -2,6 +2,7 @@
 
 pub mod dialogs;
 pub mod help;
+pub mod markdown;
 pub mod ops_panel;
 pub mod preview;
 pub mod sidebar;
