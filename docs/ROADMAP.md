@@ -40,11 +40,11 @@
 - [ ] Preview de imágenes con soporte de gráficos terminal:
   - [ ] Detección de capacidad de sixel/kitty/iTerm2/UEC
   - [ ] Renderizado de imágenes escaladas (usando crates de imagen y protocolos de terminal)
-  - [ ] Fallback a metadatos cuando no hay soporte gráfico
-- [ ] Preview de video/audio con metadatos (ffprobe/mediainfo)
-- [ ] Preview de PDF con extracción de texto (poppler o pdftotext)
-- [ ] Preview de Markdown renderizado a ANSI (negritas, listas, enlaces)
-- [ ] Resaltado de sintaxis mejorado con syntect y temas derivados del UI theme
+  - [x] Fallback a metadatos cuando no hay soporte gráfico (formato y dimensiones)
+- [x] Preview de video/audio con metadatos (ffprobe)
+- [x] Preview de PDF con extracción de texto (pdftotext)
+- [x] Preview de Markdown renderizado a ANSI (negritas, listas, enlaces)
+- [x] Resaltado de sintaxis según el fondo del tema (claro u oscuro; aún no deriva sus colores del tema)
 - [ ] Miniaturas (thumbnails):
   - [ ] Implementación de caché freedesktop en `~/.cache/thumbnails`
   - [ ] Generación asíncrona de thumbnails para imágenes, PDF, video
@@ -53,16 +53,16 @@
   - [ ] Detección automática y muestra en preview de carpeta
   - [ ] Edición con `$EDITOR` al presionar Enter en nota existente o crear nueva
   - [ ] Guardado automático al perder foco o cada 5 segundos
-- [ ] Búsqueda recursiva:
-  - [ ] Por nombre (substrings, case-insensitive, acents insensitive)
-  - [ ] Por contenido (grep-like, con límites de tamaño y líneas)
-  - [ ] Pestaña de resultados con acciones (copiar, mover, etc.)
-  - [ ] Cancelable y progreso
-- [ ] Renombrado masivo:
-  - [ ] Diálogo con vista previa en vivo
-  - [ ] Soporte de regex con captures ($1, $2) y contadores ({n}, {n:3})
-  - [ ] Detección y resolución automática de conflictos
-  - [ ] Deshacer con operación inversa
+- [x] Búsqueda recursiva (Ctrl+F):
+  - [x] Por nombre (substrings, case-insensitive, acents insensitive)
+  - [x] Por contenido (grep-like, con límites de tamaño y líneas)
+  - [x] Pestaña de resultados con acciones (copiar, mover, etc.)
+  - [x] Cancelable y progreso
+- [x] Renombrado masivo (F2 con varias marcadas):
+  - [x] Diálogo con vista previa en vivo
+  - [x] Soporte de regex con captures ($1, $2) y contadores ({n}, {n:3})
+  - [x] Detección de conflictos (no aplica hasta resolverlos; intercambios seguros)
+  - [x] Deshacer con operación inversa (Ctrl+Z)
 - [ ] Mejoras en terminal:
   - [x] Integración automática de shell (osc 7) para bash, zsh, fish
   - [x] Indicador de desincronización visual ([↺])
@@ -103,14 +103,12 @@
 - [ ] Soporte para protocolos de archivo remotos mediante gio (SFTP, SMB, WebDAV) - opcional, requiere gio completo
 
 ## Estado actual
-**v0.1** está completa: dos paneles con pestañas; vistas de lista detallada, columnas Miller e
-íconos; barra de ruta con autocompletado; vista previa de texto con resaltado; terminal integrada
-por panel y sincronizada con el panel; operaciones de archivos con cola, conflictos, papelera y
-borrado permanente; barra lateral con lugares, unidades (con barra de uso) y favoritos; temas nord,
-consola y claro; configuración TOML con recarga en vivo; atajos configurables con ayuda en F1;
-mouse; y script de instalación local.
+**v0.1** está completa. De **v0.2** ya están las vistas previas de Markdown, PDF, audio/video e
+imágenes (metadatos), el resaltado según el fondo del tema, la búsqueda recursiva y el renombrado
+masivo. Además, de la spec: abrir archivos con la aplicación predeterminada (Enter), deshacer
+(Ctrl+Z: renombrar, mover, copiar, crear y papelera), portapapeles de archivos (Ctrl+C/X/V, con el
+del sistema si hay wl-copy/xclip), terminal externa (Ctrl+Alt+T), invertir marcas (Ctrl+I/Alt+I) y
+tamaño total en la vista previa de carpetas.
 
-Pendiente fuera de la lista de v0.1: el journal de operaciones (deshacer, Ctrl+Z) existe en el
-modelo pero no se usa; los temas cyberpunk y talavera no tienen paleta definida en THEMES.md; el
-resaltado de sintaxis sigue con base16-ocean.dark (v0.2 lo deriva del tema). La integración OSC 7
-con bash/zsh/fish, listada en v0.2, ya está hecha.
+Pendiente de v0.2: dibujar imágenes con sixel/kitty, miniaturas, notas por carpeta y arrastrar del
+panel a la terminal. Los temas cyberpunk y talavera no tienen paleta definida en THEMES.md.
