@@ -6,6 +6,7 @@ use tokio::sync::mpsc;
 use tracing::debug;
 
 use tlacuache_tui_core::{
+    bulk_rename,
     config::{Config, TerminalConfig, ViewMode},
     keymap::{Action, KeyMap},
     fs::ops_runner::{self, OpRequest},
@@ -18,7 +19,7 @@ use crate::keys;
 use crate::layout::{calculate_layout, panel_areas, panel_render_options, tab_at, FocusArea, LayoutResult};
 use crate::ui::help::HelpView;
 use crate::settings::{ConfigWatch, Settings};
-use crate::ui::dialogs::{ConfirmAction, Dialog, DialogOutcome, InputPurpose, TextInput};
+use crate::ui::dialogs::{BulkRename, ConfirmAction, Dialog, DialogOutcome, InputPurpose, TextInput};
 use crate::ui::ops_panel::{self, OpsEvent, OpsPanel};
 use crate::ui::sidebar::Sidebar;
 use crate::ui::tab_page::count_label;
@@ -652,6 +653,32 @@ impl App {
                     Err(e) => self.set_status(e),
                 }
             }
+            DialogOutcome::BulkRename(plan) => {
+                let conflicts = plan.conflicts();
+                if conflicts > 0 {
+                    self.set_status(format!("Hay {} con conflicto; corrígelos para aplicar", conflicts));
+                    return;
+                }
+                self.dialog = None;
+                let result = bulk_rename::apply(&plan);
+                self.active_panel_mut().active_tab_mut().clear_marks();
+                self.refresh_all();
+                match result {
+                    Ok(paths) => {
+                        if let Some(name) = paths.first().and_then(|p| p.file_name()) {
+                            let name = name.to_string_lossy().to_string();
+                            self.active_panel_mut().active_tab_mut().select_name(&name);
+                        }
+                        let n = paths.len();
+                        self.set_status(match n {
+                            0 => "Ningún nombre cambia".to_string(),
+                            1 => "1 entrada renombrada".to_string(),
+                            _ => format!("{} entradas renombradas", n),
+                        });
+                    }
+                    Err(e) => self.set_status(format!("Error al renombrar: {}", e)),
+                }
+            }
             DialogOutcome::Resolved(resolution) => {
                 self.dialog = None;
                 self.ops.resolve(resolution);
@@ -775,6 +802,11 @@ impl App {
 
     /// F2: ask for a new name for the entry under the cursor
     fn request_rename(&mut self) {
+        let tab = self.active_panel().active_tab();
+        if tab.marked.len() > 1 {
+            self.dialog = Some(Dialog::BulkRename(BulkRename::new(tab.operation_targets())));
+            return;
+        }
         let Some(entry) = self.active_panel().active_tab().selected_entry() else {
             self.set_status("No hay nada seleccionado".to_string());
             return;
@@ -1894,6 +1926,52 @@ mod tests {
             assert!(!app.active_panel().active_tab().operation_targets().contains(&path));
             assert_eq!(app.status_message.as_deref(), Some("Borrados: 1 elemento"));
         }
+    }
+
+    #[test]
+    fn f2_with_several_marks_opens_bulk_rename_and_applies() {
+        let (mut app, dir) = app_with(&[]);
+        std::fs::write(dir.path().join("sub/otra.txt"), "").unwrap();
+        app.refresh_all();
+        let type_text = |app: &mut App, text: &str| {
+            for c in text.chars() {
+                press(app, KeyCode::Char(c), KeyModifiers::NONE);
+            }
+        };
+        // One mark: simple rename
+        let tab = app.active_panel_mut().active_tab_mut();
+        tab.select_name("nota.txt");
+        tab.toggle_mark();
+        press(&mut app, KeyCode::F(2), KeyModifiers::NONE);
+        assert!(matches!(app.dialog, Some(Dialog::Input { .. })));
+        press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
+
+        let tab = app.active_panel_mut().active_tab_mut();
+        tab.select_name("otra.txt");
+        tab.toggle_mark();
+        press(&mut app, KeyCode::F(2), KeyModifiers::NONE);
+        assert!(matches!(app.dialog, Some(Dialog::BulkRename(_))));
+        // Conflict (both → "x"): Enter keeps the dialog open
+        press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+        press(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        type_text(&mut app, "x");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(matches!(app.dialog, Some(Dialog::BulkRename(_))));
+        assert!(app.status_message.as_deref().unwrap().contains("conflicto"));
+
+        press(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
+        type_text(&mut app, "{n:2}-$1");
+        press(&mut app, KeyCode::Tab, KeyModifiers::NONE);
+        type_text(&mut app, r"(\w+)\.txt");
+        press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
+        assert!(app.dialog.is_none());
+        // List order: nota.txt, otra.txt
+        assert!(dir.path().join("sub/01-nota").is_file());
+        assert!(dir.path().join("sub/02-otra").is_file());
+        let tab = app.active_panel_mut().active_tab_mut();
+        assert_eq!(tab.selected_entry().unwrap().name, "01-nota");
+        assert!(!tab.clear_marks());
+        assert_eq!(app.status_message.as_deref(), Some("2 entradas renombradas"));
     }
 
     #[test]

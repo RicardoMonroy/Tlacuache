@@ -11,7 +11,9 @@ use ratatui::{
     Frame,
 };
 use time::macros::format_description;
+use tlacuache_tui_core::bulk_rename::{self, Plan};
 use tlacuache_tui_core::fs::format_bytes;
+use tlacuache_tui_core::preview::text::sanitize_line;
 use tlacuache_tui_core::theme::Theme;
 
 use crate::ui::theme::{color, fg};
@@ -53,6 +55,8 @@ pub enum DialogOutcome {
     Resolved(ConflictResolution),
     /// Esc on a conflict: stop the whole operation
     CancelOperation,
+    /// Enter on the bulk rename dialog (the plan may still have conflicts)
+    BulkRename(Plan),
 }
 
 /// Single-line text field with a cursor
@@ -139,6 +143,142 @@ pub enum Dialog {
     Confirm { title: String, lines: Vec<String>, action: ConfirmAction },
     Input { title: String, prompt: String, input: TextInput, purpose: InputPurpose },
     Conflict { info: ConflictInfo, apply_all: bool },
+    BulkRename(BulkRename),
+}
+
+/// Bulk rename dialog: find/replace fields and a live, scrollable preview
+#[derive(Debug, Clone)]
+pub struct BulkRename {
+    sources: Vec<PathBuf>,
+    pub find: TextInput,
+    pub replace: TextInput,
+    /// Editing `replace` instead of `find`
+    on_replace: bool,
+    scroll: usize,
+    pub plan: Plan,
+}
+
+impl BulkRename {
+    pub fn new(sources: Vec<PathBuf>) -> Self {
+        let plan = bulk_rename::plan(&sources, "", "$0");
+        Self {
+            sources,
+            find: TextInput::new(""),
+            replace: TextInput::new("$0"),
+            on_replace: false,
+            scroll: 0,
+            plan,
+        }
+    }
+
+    fn handle_key(&mut self, key: KeyEvent) -> DialogOutcome {
+        let last = self.plan.items.len().saturating_sub(1);
+        match key.code {
+            KeyCode::Enter => return DialogOutcome::BulkRename(self.plan.clone()),
+            KeyCode::Esc => return DialogOutcome::Close,
+            KeyCode::Tab | KeyCode::BackTab => self.on_replace = !self.on_replace,
+            KeyCode::Up => self.scroll = self.scroll.saturating_sub(1),
+            KeyCode::Down => self.scroll = (self.scroll + 1).min(last),
+            KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(10),
+            KeyCode::PageDown => self.scroll = (self.scroll + 10).min(last),
+            _ => {
+                let input = if self.on_replace { &mut self.replace } else { &mut self.find };
+                if input.handle_key(key) {
+                    self.plan = bulk_rename::plan(&self.sources, &self.find.text(), &self.replace.text());
+                }
+            }
+        }
+        DialogOutcome::Pending
+    }
+
+    fn render(&self, frame: &mut Frame, screen: Rect, theme: &Theme) -> Rect {
+        let key = fg(theme.accent).add_modifier(Modifier::BOLD);
+        let dim = fg(theme.foreground_inactive);
+        let error = fg(theme.colors.error);
+        let border = color(theme.dialog.border.color);
+
+        let width = screen.width.saturating_sub(4).clamp(30, 100).min(screen.width);
+        // Fields, hint, summary, blank and keys take 6 rows, plus the border
+        let height = (self.plan.items.len() as u16 + 8).clamp(10, screen.height.saturating_sub(2).max(10)).min(screen.height);
+        let area = Rect::new(
+            screen.x + (screen.width.saturating_sub(width)) / 2,
+            screen.y + (screen.height.saturating_sub(height)) / 2,
+            width,
+            height,
+        );
+        let block = Block::default()
+            .borders(Borders::ALL)
+            .style(fg(theme.dialog.foreground).bg(color(theme.dialog.background)))
+            .border_style(Style::default().fg(border))
+            .title(Span::styled(" Renombrado masivo ", Style::default().fg(border).add_modifier(Modifier::BOLD)));
+        let inner = block.inner(area);
+
+        let field = |label: &'static str, input: &TextInput, active: bool| {
+            let mut line = if active {
+                input.line((inner.width as usize).saturating_sub(label.chars().count()))
+            } else {
+                Line::from(sanitize_line(&input.text()))
+            };
+            line.spans.insert(0, Span::styled(label, if active { key } else { dim }));
+            line
+        };
+        let conflicts = self.plan.conflicts();
+        let summary = match &self.plan.error {
+            Some(e) => Line::from(Span::styled(e.clone(), error)),
+            None if conflicts > 0 => Line::from(Span::styled(
+                format!("{} cambian · {} con conflicto: corrígelos para aplicar", self.plan.changes(), conflicts),
+                error,
+            )),
+            None => Line::from(format!("{} de {} cambian", self.plan.changes(), self.plan.items.len())),
+        };
+        let mut lines = vec![
+            field("Buscar     ", &self.find, !self.on_replace),
+            field("Reemplazar ", &self.replace, self.on_replace),
+            Line::from(Span::styled(
+                "Buscar vacío = nombre completo ($0) · $1 ${nombre} capturas · {n} {n:3} contador",
+                dim,
+            )),
+            summary,
+            Line::default(),
+        ];
+        let rows = (inner.height as usize).saturating_sub(lines.len() + 1);
+        let start = self.scroll.min(self.plan.items.len().saturating_sub(rows));
+        for item in self.plan.items.iter().skip(start).take(rows) {
+            let style = if item.problem.is_some() || self.plan.error.is_some() {
+                error
+            } else if item.unchanged() {
+                dim
+            } else {
+                Style::default()
+            };
+            let mut spans = vec![
+                Span::styled(sanitize_line(&item.name), style),
+                Span::styled(" → ", dim),
+                Span::styled(sanitize_line(&item.new_name), style),
+            ];
+            if let Some(problem) = &item.problem {
+                spans.push(Span::styled(format!("  ({})", problem), error));
+            }
+            lines.push(Line::from(spans));
+        }
+        while lines.len() + 1 < inner.height as usize {
+            lines.push(Line::default());
+        }
+        lines.push(Line::from(vec![
+            Span::styled("Enter", key),
+            Span::raw(" aplicar   "),
+            Span::styled("Tab", key),
+            Span::raw(" cambiar campo   "),
+            Span::styled("↑↓", key),
+            Span::raw(" desplazar   "),
+            Span::styled("Esc", key),
+            Span::raw(" cancelar"),
+        ]));
+
+        frame.render_widget(Clear, area);
+        frame.render_widget(Paragraph::new(lines).block(block), area);
+        area
+    }
 }
 
 impl Dialog {
@@ -201,6 +341,7 @@ impl Dialog {
                     _ => DialogOutcome::Pending,
                 }
             }
+            Dialog::BulkRename(dialog) => dialog.handle_key(key),
         }
     }
 
@@ -210,6 +351,7 @@ impl Dialog {
         let dim = fg(theme.foreground_inactive);
 
         let (title, border, mut lines): (String, Color, Vec<Line>) = match self {
+            Dialog::BulkRename(dialog) => return dialog.render(frame, screen, theme),
             Dialog::Delete { sources, total } => {
                 let what = crate::app::describe_targets(sources);
                 let size = match total {
