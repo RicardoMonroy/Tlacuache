@@ -24,6 +24,7 @@ pub enum Action {
     MarkDown,
     MarkUp,
     SelectAll,
+    InvertSelection,
 
     // File operations
     CopyToPanel,
@@ -62,6 +63,7 @@ pub enum Action {
 
     // Misc
     Refresh,
+    OpenExternalTerminal,
     Help,
     Quit,
 }
@@ -72,14 +74,14 @@ impl Action {
         use Action::*;
         &[
             GoUp, HistoryBack, HistoryForward,
-            MarkDown, MarkUp, SelectAll,
+            MarkDown, MarkUp, SelectAll, InvertSelection,
             CopyToPanel, MoveToPanel, Rename, NewDirectory, NewFile, Trash, Delete,
             NewTab, CloseTab, NextTab, PrevTab,
             ToggleDualPane, ToggleTerminal, LeaveTerminal, ToggleSidebar, SidebarNarrower, SidebarWider,
             TogglePreview, ToggleHidden,
             ViewColumns, ViewList, ViewIcons,
             SwitchPanel, FocusLeftPanel, FocusRightPanel, FocusSidebar, FocusPathBar,
-            Refresh, Help, Quit,
+            Refresh, OpenExternalTerminal, Help, Quit,
         ]
     }
 
@@ -93,6 +95,7 @@ impl Action {
             MarkDown => "mark_down",
             MarkUp => "mark_up",
             SelectAll => "select_all",
+            InvertSelection => "invert_selection",
             CopyToPanel => "copy_to_panel",
             MoveToPanel => "move_to_panel",
             Rename => "rename",
@@ -121,6 +124,7 @@ impl Action {
             FocusSidebar => "focus_sidebar",
             FocusPathBar => "focus_path_bar",
             Refresh => "refresh",
+            OpenExternalTerminal => "open_external_terminal",
             Help => "help",
             Quit => "quit",
         }
@@ -139,6 +143,8 @@ impl Action {
             MarkDown => vec![k(KeyName::Insert), Key::shift(KeyName::Down)],
             MarkUp => vec![Key::shift(KeyName::Up)],
             SelectAll => vec![ctrl('a')],
+            // Alt+I as well: most terminals send Ctrl+I as Tab
+            InvertSelection => vec![ctrl('i'), alt(KeyName::Char('i'))],
             CopyToPanel => vec![k(KeyName::F(5))],
             MoveToPanel => vec![k(KeyName::F(6))],
             Rename => vec![k(KeyName::F(2))],
@@ -168,6 +174,7 @@ impl Action {
             FocusSidebar => vec![alt(KeyName::Char('d'))],
             FocusPathBar => vec![ctrl('l'), alt(KeyName::Char('p'))],
             Refresh => vec![ctrl('r')],
+            OpenExternalTerminal => vec![Key::new(KeyName::Char('t'), true, true, false)],
             Help => vec![k(KeyName::F(1))],
             Quit => vec![ctrl('q')],
         }
@@ -183,6 +190,7 @@ impl Action {
             MarkDown => "Marcar y bajar",
             MarkUp => "Marcar y subir",
             SelectAll => "Marcar todo / desmarcar",
+            InvertSelection => "Invertir marcas",
             CopyToPanel => "Copiar al otro panel",
             MoveToPanel => "Mover al otro panel",
             Rename => "Renombrar",
@@ -211,6 +219,7 @@ impl Action {
             FocusSidebar => "Ir a la barra lateral (Lugares)",
             FocusPathBar => "Editar la ruta",
             Refresh => "Recargar la carpeta",
+            OpenExternalTerminal => "Abrir terminal externa aquí",
             Help => "Esta ayuda",
             Quit => "Salir",
         }
@@ -221,13 +230,13 @@ impl Action {
         use Action::*;
         match self {
             GoUp | HistoryBack | HistoryForward | FocusPathBar => "Navegación",
-            MarkDown | MarkUp | SelectAll => "Selección",
+            MarkDown | MarkUp | SelectAll | InvertSelection => "Selección",
             CopyToPanel | MoveToPanel | Rename | NewDirectory | NewFile | Trash | Delete => "Archivos",
             NewTab | CloseTab | NextTab | PrevTab => "Pestañas",
             SwitchPanel | FocusLeftPanel | FocusRightPanel | FocusSidebar => "Foco",
             ToggleDualPane | ToggleTerminal | LeaveTerminal | ToggleSidebar | SidebarNarrower | SidebarWider | TogglePreview
             | ToggleHidden | ViewColumns | ViewList | ViewIcons => "Paneles y vistas",
-            Refresh | Help | Quit => "General",
+            Refresh | OpenExternalTerminal | Help | Quit => "General",
         }
     }
 
