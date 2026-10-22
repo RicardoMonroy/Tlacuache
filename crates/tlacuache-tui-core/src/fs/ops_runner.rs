@@ -66,6 +66,10 @@ pub struct OpReport {
     pub errors: Vec<String>,
     /// The operation was cancelled before finishing
     pub cancelled: bool,
+    /// `(source, result)` of each finished top-level item, for undo: the new
+    /// path for copies and moves (none when merged into an existing folder),
+    /// the source itself for the trash
+    pub done_paths: Vec<(PathBuf, PathBuf)>,
 }
 
 /// Callbacks used by [`run`]
@@ -262,6 +266,7 @@ impl<'a> Runner<'a> {
                     continue;
                 }
             };
+            let merged = matches!(plan, Plan::Merge(_));
             let target = match plan {
                 Plan::Skip => {
                     self.report.skipped += 1;
@@ -282,6 +287,7 @@ impl<'a> Runner<'a> {
                         self.progress.completed_bytes += bytes;
                         self.progress.completed_files += files;
                         self.report.done += 1;
+                        self.report.done_paths.push((source.clone(), target));
                         self.emit(false);
                         continue;
                     }
@@ -310,6 +316,9 @@ impl<'a> Runner<'a> {
                     }
                 }
                 self.report.done += 1;
+                if !merged {
+                    self.report.done_paths.push((source.clone(), target));
+                }
             }
         }
     }
@@ -562,7 +571,10 @@ impl<'a> Runner<'a> {
             self.progress.current_file = Some(source.clone());
             let (bytes, files) = tree_size(source);
             match trash_path(source) {
-                Ok(()) => self.report.done += 1,
+                Ok(()) => {
+                    self.report.done += 1;
+                    self.report.done_paths.push((source.clone(), source.clone()));
+                }
                 Err(e) => self.error(source, e),
             }
             self.progress.completed_bytes += bytes;
@@ -852,7 +864,8 @@ mod tests {
         }
         let mut ctx = ProgressContext(Vec::new());
         let req = OpRequest::Delete { sources: vec![src.join("a.txt"), src.join("carpeta"), src.join("enlace")] };
-        assert_eq!(run(&req, &mut ctx), OpReport { done: 3, ..Default::default() });
+        let report = run(&req, &mut ctx);
+        assert_eq!((report.done, report.errors.len()), (3, 0));
         assert_eq!(fs::read_dir(src).unwrap().count(), 0);
         let progress = ctx.0.last().unwrap();
         assert_eq!((progress.total_bytes, progress.total_files), (6, 4));
@@ -957,7 +970,8 @@ mod tests {
             dest_dir: dst.clone(),
         };
         let report = run(&req, &mut TestContext::new(ConflictAction::Skip));
-        assert_eq!(report, OpReport { done: 3, ..Default::default() });
+        assert_eq!((report.done, report.skipped, report.errors.len()), (3, 0, 0));
+        assert_eq!(report.done_paths[0], (src.join("a.txt"), dst.join("a.txt")));
         assert_eq!(fs::read_to_string(dst.join("carpeta/sub/c.txt")).unwrap(), "c");
         assert_eq!(fs::read_link(dst.join("enlace")).unwrap(), PathBuf::from("a.txt"));
         assert!(src.join("a.txt").exists());
