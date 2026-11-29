@@ -22,8 +22,12 @@
 - **Columnas Miller**, **lista detallada** (nombre, extensión, tamaño, fecha y edad con color) y **cuadrícula de íconos**, por pestaña.
 - **Uno o dos paneles** (F3) con pestañas, historial, barra de ruta editable y filtro rápido escribiendo directamente.
 - **Terminal por panel** (F4): el panel sigue los `cd` de la terminal y la terminal sigue al panel; si hay un programa corriendo, avisa en vez de interrumpirlo.
-- **Vista previa** (Espacio): imágenes con zoom, texto y código con resaltado, tamaño de carpetas en segundo plano y detalles del archivo; abajo o a la derecha.
-- **Operaciones de archivos** en segundo plano con progreso, conflictos, deshacer (Ctrl+Z) y papelera por defecto.
+- **Vista previa** (Espacio): imágenes con zoom, texto y código con resaltado, Markdown renderizado, PDF, video y audio, tamaño de carpetas en segundo plano, notas por carpeta y detalles del archivo; abajo o a la derecha.
+- **Operaciones de archivos** en segundo plano con progreso, conflictos, deshacer (Ctrl+Z) y papelera por defecto; renombrado masivo con expresiones regulares.
+- **Comprimir y extraer** desde el menú contextual: `.zip`, `.7z`, `.tar.gz`, `.tar.xz`, `.tar.zst` y `.tar` (con `bsdtar`), sin pisar nunca archivos existentes.
+- **Búsqueda** (Ctrl+F) en todas las subcarpetas: por nombre con comodines, por contenido y con filtros de tipo, tamaño y fecha.
+- **Carpetas siempre al día**: las descargas en curso aparecen solas y su tamaño crece; las carpetas de red o en la nube (OneDrive, sshfs…) se revisan mientras las ves. Ctrl+R recarga sin perder la selección.
+- **Abrir con** cualquier aplicación, también carpetas (por ejemplo, en VS Code).
 - **Favoritos agrupados**, unidades con su uso de disco y arrastrar y soltar entre paneles.
 - **Cinco temas** que cambian en vivo, y temas propios en TOML.
 
@@ -80,6 +84,8 @@ scripts/install-local.sh
 | Cambiar de panel | Tab |
 | Copiar / mover al otro panel | F5 / F6 |
 | Renombrar | F2 |
+| Buscar | Ctrl+F |
+| Recargar la carpeta | Ctrl+R |
 | Ir a una ruta | Ctrl+L |
 | Barra lateral | F9 |
 | Preferencias | Ctrl+, |
