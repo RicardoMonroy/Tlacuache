@@ -701,10 +701,22 @@ fn items_menu(infos: &[SelectedInfo]) -> gio::Menu {
             (strings::ACTION_DELETE_ELLIPSIS, "files.delete"),
         ]),
     );
-    menu.append_section(
-        None,
-        &section(&[(strings::COMPRESS_ELLIPSIS, "files.compress")]),
-    );
+    let archives = gio::Menu::new();
+    // Extraer solo si todo lo seleccionado son comprimidos.
+    let all_archives = infos.iter().all(|i| {
+        !i.is_dir
+            && tlacuache_core::archive::archive_stem(&crate::fs::display::display_name(&i.file))
+                .is_some()
+    });
+    if all_archives {
+        archives.append(Some(strings::EXTRACT_HERE), Some("files.extract-here"));
+        archives.append(
+            Some(strings::EXTRACT_TO_FOLDER),
+            Some("files.extract-folder"),
+        );
+    }
+    archives.append(Some(strings::COMPRESS_ELLIPSIS), Some("files.compress"));
+    menu.append_section(None, &archives);
     let extra = gio::Menu::new();
     if infos.iter().any(|i| i.is_dir) {
         extra.append(Some(strings::ADD_TO_FAVORITES), Some("files.add-favorite"));

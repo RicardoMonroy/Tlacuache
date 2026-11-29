@@ -265,6 +265,10 @@ impl OpsManager {
                     (OpKind::Compress, Some(dest)) => {
                         compress(&sources, &dest, &cancellable, &report).await
                     }
+                    (OpKind::Extract, Some(dest)) => {
+                        let folder = op.targets.first().map(|u| gio::File::for_uri(u));
+                        extract(&sources, &dest, folder.as_ref(), &cancellable, &report).await
+                    }
                     _ => Err(glib::Error::new(
                         gio::IOErrorEnum::NotSupported,
                         strings::OP_NOT_SUPPORTED,
@@ -897,15 +901,36 @@ async fn compress(
     if existing(dest).await?.is_some() {
         return Err(error(gio::IOErrorEnum::Exists, &strings::op_exists(&name)));
     }
-    let program = glib::find_program_in_path("bsdtar")
-        .ok_or_else(|| error(gio::IOErrorEnum::NotFound, strings::COMPRESS_NO_TOOL))?;
     report(&Progress {
         current: Some(name.clone()),
         ..Progress::default()
     });
+    let result = run_bsdtar(
+        archive::compress_args(format, &archive, &parent, &names),
+        cancellable,
+    )
+    .await;
+    if let Err(err) = result {
+        // El comprimido a medias es nuestro: no sirve, se borra.
+        let _ = dest.delete_future(glib::Priority::DEFAULT).await;
+        return Err(err);
+    }
+    Ok(Journal {
+        created: vec![dest.uri().to_string()],
+        ..Journal::default()
+    })
+}
 
+/// Ejecuta `bsdtar` con `args`; cancelar lo termina. El error lleva la
+/// última línea que escribió en stderr.
+async fn run_bsdtar(
+    args: Vec<std::ffi::OsString>,
+    cancellable: &gio::Cancellable,
+) -> Result<(), glib::Error> {
+    let program = glib::find_program_in_path("bsdtar")
+        .ok_or_else(|| error(gio::IOErrorEnum::NotFound, strings::COMPRESS_NO_TOOL))?;
     let mut argv = vec![program.into_os_string()];
-    argv.extend(archive::compress_args(format, &archive, &parent, &names));
+    argv.extend(args);
     let argv: Vec<&std::ffi::OsStr> = argv.iter().map(|a| a.as_os_str()).collect();
     let process = gio::Subprocess::newv(
         &argv,
@@ -920,30 +945,128 @@ async fn compress(
     if let Some(handler) = on_cancel {
         cancellable.disconnect_cancelled(handler);
     }
-    let failure = match result {
+    match result {
         _ if cancellable.is_cancelled() => {
-            Some(error(gio::IOErrorEnum::Cancelled, strings::OP_CANCELLED))
+            Err(error(gio::IOErrorEnum::Cancelled, strings::OP_CANCELLED))
         }
-        Err(err) => Some(err),
-        Ok(_) if process.is_successful() => None,
+        Err(err) => Err(err),
+        Ok(_) if process.is_successful() => Ok(()),
         Ok((_, stderr)) => {
             let message = stderr
                 .as_deref()
                 .and_then(|e| e.lines().rfind(|l| !l.trim().is_empty()))
                 .unwrap_or("bsdtar")
                 .to_owned();
-            Some(error(gio::IOErrorEnum::Failed, &message))
+            Err(error(gio::IOErrorEnum::Failed, &message))
         }
-    };
-    if let Some(err) = failure {
-        // El comprimido a medias es nuestro: no sirve, se borra.
-        let _ = dest.delete_future(glib::Priority::DEFAULT).await;
-        return Err(err);
     }
-    Ok(Journal {
-        created: vec![dest.uri().to_string()],
-        ..Journal::default()
-    })
+}
+
+/// Extrae el comprimido `sources[0]` en una carpeta temporal oculta dentro
+/// de `dest` y luego lo reparte sin pisar nada: sin `folder`, cada elemento
+/// extraído pasa a `dest` (con «nombre (2)» si ya hay uno); con `folder`, la
+/// carpeta temporal se renombra a `folder` o al primer nombre libre. Si se
+/// cancela o falla, se borra lo extraído.
+async fn extract(
+    sources: &[gio::File],
+    dest: &gio::File,
+    folder: Option<&gio::File>,
+    cancellable: &gio::Cancellable,
+    report: &Report,
+) -> Result<Journal, glib::Error> {
+    let local_only = || error(gio::IOErrorEnum::NotSupported, strings::COMPRESS_LOCAL_ONLY);
+    let archive = sources
+        .first()
+        .and_then(gio::File::path)
+        .ok_or_else(local_only)?;
+    report(&Progress {
+        current: Some(crate::fs::display::display_name(&sources[0])),
+        ..Progress::default()
+    });
+    let temp = dest.child(format!(".tlacuache-extract-{}", glib::uuid_string_random()));
+    temp.make_directory_future(glib::Priority::DEFAULT).await?;
+    let result = match temp.path() {
+        Some(into) => run_bsdtar(archive::extract_args(&archive, &into), cancellable).await,
+        None => Err(local_only()),
+    };
+    let placed = match (result, folder) {
+        (Ok(()), Some(folder)) => place_folder(&temp, folder).await,
+        (Ok(()), None) => place_entries(&temp, dest, cancellable).await,
+        (Err(err), _) => Err(err),
+    };
+    match placed {
+        Ok(created) => Ok(Journal {
+            created,
+            ..Journal::default()
+        }),
+        Err(err) => {
+            // Lo extraído a medias está en nuestra carpeta temporal.
+            if let Err(cleanup) = delete_tree(&temp, &gio::Cancellable::new()).await {
+                tracing::warn!("no se pudo borrar {}: {cleanup}", temp.uri());
+            }
+            Err(err)
+        }
+    }
+}
+
+/// «Extraer en una carpeta»: la carpeta temporal pasa a llamarse como
+/// `dest`, o «dest (2)»… si ya existe.
+async fn place_folder(temp: &gio::File, dest: &gio::File) -> Result<Vec<String>, glib::Error> {
+    let target = match existing(dest).await? {
+        None => dest.clone(),
+        Some(_) => free_variant(dest, true).await?,
+    };
+    let name = target
+        .basename()
+        .ok_or_else(|| error(gio::IOErrorEnum::InvalidFilename, strings::OP_NO_NAME))?;
+    let renamed = temp
+        .set_display_name_future(&name.to_string_lossy(), glib::Priority::DEFAULT)
+        .await?;
+    Ok(vec![renamed.uri().to_string()])
+}
+
+/// «Extraer aquí»: cada elemento de la carpeta temporal pasa a `dest` sin
+/// pisar nada; luego se borra la carpeta temporal (ya vacía).
+async fn place_entries(
+    temp: &gio::File,
+    dest: &gio::File,
+    cancellable: &gio::Cancellable,
+) -> Result<Vec<String>, glib::Error> {
+    let enumerator = temp
+        .enumerate_children_future(
+            gio::FILE_ATTRIBUTE_STANDARD_NAME,
+            gio::FileQueryInfoFlags::NOFOLLOW_SYMLINKS,
+            glib::Priority::DEFAULT,
+        )
+        .await?;
+    let mut created = Vec::new();
+    loop {
+        let infos = enumerator
+            .next_files_future(100, glib::Priority::DEFAULT)
+            .await?;
+        if infos.is_empty() {
+            break;
+        }
+        for info in infos {
+            check_cancelled(cancellable)?;
+            let source = temp.child(info.name());
+            let mut target = dest.child(info.name());
+            if let Some(is_dir) = existing(&target).await? {
+                target = free_variant(&target, is_dir).await?;
+            }
+            move_file(
+                &source,
+                &target,
+                gio::FileCopyFlags::NOFOLLOW_SYMLINKS,
+                cancellable,
+                Box::new(|_, _| {}),
+            )
+            .await?;
+            created.push(target.uri().to_string());
+        }
+    }
+    temp.delete_future(glib::Priority::DEFAULT).await?;
+    Ok(created)
 }
 
 /// Crea carpetas (`dirs`) o archivos vacíos. Falla si ya existen.
@@ -1345,6 +1468,96 @@ mod tests {
         let err = compress_to(&archive).unwrap_err();
         assert!(err.matches(gio::IOErrorEnum::Exists));
         assert_eq!(fs::read(&archive).unwrap(), before);
+    }
+
+    /// Extrae con `bsdtar` real (se omite si no está): «aquí» no pisa lo
+    /// que existe, «en una carpeta» usa un nombre libre, y un comprimido con
+    /// `../` no escribe fuera ni deja la carpeta temporal.
+    #[test]
+    fn extract_never_overwrites_nor_escapes() {
+        if glib::find_program_in_path("bsdtar").is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        fs::create_dir_all(src.join("fotos")).unwrap();
+        fs::write(src.join("a.txt"), "nuevo").unwrap();
+        fs::write(src.join("fotos/b.txt"), "b").unwrap();
+        let zip = tmp.path().join("paquete.zip");
+        let bsdtar = |args: &[&std::ffi::OsStr]| {
+            assert!(
+                std::process::Command::new("bsdtar")
+                    .args(args)
+                    .status()
+                    .unwrap()
+                    .success()
+            );
+        };
+        bsdtar(&[
+            "-c".as_ref(),
+            "--format".as_ref(),
+            "zip".as_ref(),
+            "-f".as_ref(),
+            zip.as_os_str(),
+            "-C".as_ref(),
+            src.as_os_str(),
+            "a.txt".as_ref(),
+            "fotos".as_ref(),
+        ]);
+        let run = |dest: &Path, folder: Option<&Path>| {
+            block_on(extract(
+                &[file(&zip)],
+                &file(dest),
+                folder.map(file).as_ref(),
+                &gio::Cancellable::new(),
+                &no_report(),
+            ))
+        };
+
+        // Aquí: a.txt ya existe y se conserva; lo nuevo es «a (2).txt».
+        let here = tmp.path().join("aquí");
+        fs::create_dir(&here).unwrap();
+        fs::write(here.join("a.txt"), "viejo").unwrap();
+        let journal = run(&here, None).unwrap();
+        assert_eq!(fs::read_to_string(here.join("a.txt")).unwrap(), "viejo");
+        assert_eq!(fs::read_to_string(here.join("a (2).txt")).unwrap(), "nuevo");
+        assert_eq!(fs::read_to_string(here.join("fotos/b.txt")).unwrap(), "b");
+        assert_eq!(journal.created.len(), 2);
+
+        // En una carpeta: «paquete» ya existe, va a «paquete (2)».
+        fs::create_dir(tmp.path().join("paquete")).unwrap();
+        let journal = run(tmp.path(), Some(&tmp.path().join("paquete"))).unwrap();
+        let folder = tmp.path().join("paquete (2)");
+        assert_eq!(journal.created, [file(&folder).uri().to_string()]);
+        assert_eq!(fs::read_to_string(folder.join("a.txt")).unwrap(), "nuevo");
+
+        // `../escape.txt` no sale de la carpeta de destino.
+        let inner = tmp.path().join("dentro");
+        fs::create_dir(&inner).unwrap();
+        fs::write(tmp.path().join("escape.txt"), "original").unwrap();
+        let evil = tmp.path().join("malo.tar");
+        let status = std::process::Command::new("bsdtar")
+            .current_dir(&inner)
+            .args(["-cPf".as_ref(), evil.as_os_str(), "../escape.txt".as_ref()])
+            .status()
+            .unwrap();
+        assert!(status.success());
+        fs::write(tmp.path().join("escape.txt"), "intacto").unwrap();
+        let out = tmp.path().join("salida");
+        fs::create_dir(&out).unwrap();
+        let _ = block_on(extract(
+            &[file(&evil)],
+            &file(&out),
+            None,
+            &gio::Cancellable::new(),
+            &no_report(),
+        ));
+        assert_eq!(
+            fs::read_to_string(tmp.path().join("escape.txt")).unwrap(),
+            "intacto"
+        );
+        let leftovers: Vec<_> = fs::read_dir(&out).unwrap().collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 
     #[test]

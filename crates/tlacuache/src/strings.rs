@@ -69,6 +69,10 @@ pub const OP_RESTORING: &str = "Restaurando";
 pub const OP_RESTORED: &str = "Restaurados";
 pub const OP_COMPRESSED: &str = "Comprimidos";
 pub const OP_COMPRESSING: &str = "Comprimiendo";
+pub const OP_EXTRACTING: &str = "Extrayendo";
+pub const OP_EXTRACTED: &str = "Extraídos";
+pub const EXTRACT_HERE: &str = "Extraer aquí";
+pub const EXTRACT_TO_FOLDER: &str = "Extraer en una carpeta";
 pub const COMPRESS_ELLIPSIS: &str = "Comprimir…";
 pub const COMPRESS_TITLE: &str = "Comprimir";
 pub const ACTION_COMPRESS: &str = "Comprimir";
@@ -437,6 +441,7 @@ pub fn op_title(kind: OpKind, what: &str, dest: Option<&str>) -> String {
         OpKind::Restore => format!("Restaurar {what}"),
         OpKind::Untrash => format!("Sacar de la papelera {what}"),
         OpKind::Compress => arrow("Comprimir"),
+        OpKind::Extract => arrow("Extraer"),
     }
 }
 

@@ -53,7 +53,9 @@ pub fn undo_request(kind: OpKind, journal: &Journal) -> Option<OpRequest> {
         OpKind::Trash if !journal.trashed.is_empty() => {
             OpRequest::new(OpKind::Untrash, journal.trashed.clone(), None)
         }
-        OpKind::Mkdir | OpKind::CreateFile | OpKind::Compress if !journal.created.is_empty() => {
+        OpKind::Mkdir | OpKind::CreateFile | OpKind::Compress | OpKind::Extract
+            if !journal.created.is_empty() =>
+        {
             OpRequest::new(OpKind::Trash, journal.created.clone(), None)
         }
         _ => return None,

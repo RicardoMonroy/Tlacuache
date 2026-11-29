@@ -190,6 +190,12 @@ mod imp {
             klass.install_action("files.compress", None, |window, _, _| {
                 window.compress_selection();
             });
+            klass.install_action("files.extract-here", None, |window, _, _| {
+                window.extract_selection(true);
+            });
+            klass.install_action("files.extract-folder", None, |window, _, _| {
+                window.extract_selection(false);
+            });
             klass.install_action("files.add-favorite", None, |window, _, _| {
                 window.add_selection_to_favorites();
             });
@@ -852,6 +858,8 @@ impl TlacuacheWindow {
             "files.open-with",
             "files.open-with-other",
             "files.compress",
+            "files.extract-here",
+            "files.extract-folder",
             "files.add-favorite",
             "files.copy-path",
             "files.properties",
@@ -1055,6 +1063,40 @@ impl TlacuacheWindow {
                 window.select_in_active(&target);
             }
         ));
+    }
+
+    /// «Extraer aquí» (`here`) o «Extraer en una carpeta» (una con el
+    /// nombre del comprimido): una operación por comprimido seleccionado.
+    fn extract_selection(&self, here: bool) {
+        let Some(pane) = self.active_pane() else {
+            return;
+        };
+        let Some(dir) = pane.current_directory() else {
+            return;
+        };
+        if dir.path().is_none() {
+            self.show_toast(strings::COMPRESS_LOCAL_ONLY);
+            return;
+        }
+        for info in pane.selected_infos() {
+            let name = crate::fs::display::display_name(&info.file);
+            let Some(stem) = archive::archive_stem(&name) else {
+                continue;
+            };
+            let targets = if here {
+                Vec::new()
+            } else {
+                vec![dir.child(stem).uri().to_string()]
+            };
+            self.imp()
+                .ops
+                .enqueue_request(tlacuache_core::ops::OpRequest {
+                    kind: OpKind::Extract,
+                    sources: vec![info.file.uri().to_string()],
+                    dest: Some(dir.uri().to_string()),
+                    targets,
+                });
+        }
     }
 
     fn add_selection_to_favorites(&self) {
@@ -1647,5 +1689,6 @@ fn done_verb(kind: OpKind) -> &'static str {
         OpKind::Rename | OpKind::RenameMany => strings::OP_RENAMED,
         OpKind::Restore | OpKind::Untrash => strings::OP_RESTORED,
         OpKind::Compress => strings::OP_COMPRESSED,
+        OpKind::Extract => strings::OP_EXTRACTED,
     }
 }

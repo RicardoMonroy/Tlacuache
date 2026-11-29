@@ -38,6 +38,11 @@ pub enum OpKind {
     /// Comprimir `sources` (de una misma carpeta) en el archivo `dest`; el
     /// formato sale de su extensión (`core::archive`).
     Compress,
+    /// Extraer el comprimido `sources[0]` en la carpeta `dest`: su
+    /// contenido va ahí («Extraer aquí») o, si hay `targets[0]`, a esa
+    /// carpeta nueva dentro de `dest` (o al primer nombre libre). Nunca
+    /// pisa nada.
+    Extract,
 }
 
 /// Lo necesario para encolar una operación.
@@ -46,7 +51,8 @@ pub struct OpRequest {
     pub kind: OpKind,
     pub sources: Vec<String>,
     pub dest: Option<String>,
-    /// Destino exacto de cada origen (solo `Restore`).
+    /// Destino exacto de cada origen (`Restore`, `RenameMany`) o la
+    /// carpeta nueva de `Extract`.
     pub targets: Vec<String>,
 }
 
@@ -124,7 +130,8 @@ pub struct Operation {
     /// URI de destino: carpeta para Copy/Move; para Rename, el elemento ya
     /// renombrado (misma carpeta, nombre nuevo).
     pub dest: Option<String>,
-    /// Destino exacto de cada origen (solo `Restore`).
+    /// Destino exacto de cada origen (`Restore`, `RenameMany`) o la
+    /// carpeta nueva de `Extract`.
     pub targets: Vec<String>,
     pub state: OpState,
     pub progress: Progress,

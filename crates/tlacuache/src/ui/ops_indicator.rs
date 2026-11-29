@@ -333,5 +333,6 @@ fn verb(kind: OpKind) -> &'static str {
         OpKind::Rename | OpKind::RenameMany => strings::OP_RENAMING,
         OpKind::Restore | OpKind::Untrash => strings::OP_RESTORING,
         OpKind::Compress => strings::OP_COMPRESSING,
+        OpKind::Extract => strings::OP_EXTRACTING,
     }
 }

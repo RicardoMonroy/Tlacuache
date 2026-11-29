@@ -1,6 +1,6 @@
-//! Archivos comprimidos (10.3): formatos, cuáles puede crear el sistema y
-//! la orden de `bsdtar` (libarchive) que los crea. Sin E/S: la app ejecuta
-//! la orden en la cola de operaciones.
+//! Archivos comprimidos (10.3 y 10.4): formatos, cuáles puede crear el
+//! sistema y las órdenes de `bsdtar` (libarchive) que los crean y los
+//! extraen. Sin E/S: la app ejecuta las órdenes en la cola de operaciones.
 
 use std::ffi::OsString;
 use std::path::Path;
@@ -103,6 +103,37 @@ pub fn compress_args(
     args
 }
 
+/// Extensiones que se ofrecen para extraer (libarchive lee más formatos,
+/// pero estos son los habituales). Las compuestas van antes que `.tar`.
+const EXTRACTABLE: [&str; 14] = [
+    ".tar.gz", ".tar.xz", ".tar.zst", ".tar.bz2", ".tgz", ".txz", ".tzst", ".tbz2", ".tbz", ".zip",
+    ".7z", ".rar", ".tar", ".iso",
+];
+
+/// Si `name` es un comprimido que se puede extraer, su nombre sin la
+/// extensión (para la carpeta de «Extraer en una carpeta»). Sin distinguir
+/// mayúsculas (`FOTOS.ZIP`).
+pub fn archive_stem(name: &str) -> Option<&str> {
+    let lower = name.to_lowercase();
+    EXTRACTABLE.iter().find_map(|ext| {
+        let stem = name.get(..name.len().checked_sub(ext.len())?)?;
+        (lower.ends_with(ext) && !stem.is_empty()).then_some(stem)
+    })
+}
+
+/// Argumentos de `bsdtar` para extraer `archive` dentro de `into`. Por
+/// defecto `bsdtar` rechaza rutas absolutas y con `..`, y no sigue enlaces
+/// simbólicos al escribir: un comprimido no puede escribir fuera de `into`.
+pub fn extract_args(archive: &Path, into: &Path) -> Vec<OsString> {
+    vec![
+        "-x".into(),
+        "-f".into(),
+        archive.into(),
+        "-C".into(),
+        into.into(),
+    ]
+}
+
 /// Nombre (sin extensión) que se propone para el comprimido: el del único
 /// elemento (sin su extensión si es un archivo) o, con varios, el de la
 /// carpeta que los contiene.
@@ -167,6 +198,18 @@ mod tests {
             assert_eq!(ArchiveFormat::from_name(&name), Some(format));
         }
         assert_eq!(ArchiveFormat::from_name("foto.jpg"), None);
+    }
+
+    #[test]
+    fn archive_stem_cases() {
+        assert_eq!(archive_stem("fotos.tar.gz"), Some("fotos"));
+        assert_eq!(archive_stem("FOTOS.ZIP"), Some("FOTOS"));
+        assert_eq!(archive_stem("v1.2.tgz"), Some("v1.2"));
+        assert_eq!(archive_stem("respaldo.tar"), Some("respaldo"));
+        assert_eq!(archive_stem("ñandú.7z"), Some("ñandú"));
+        assert_eq!(archive_stem(".zip"), None);
+        assert_eq!(archive_stem("foto.jpg"), None);
+        assert_eq!(archive_stem("zip"), None);
     }
 
     #[test]
