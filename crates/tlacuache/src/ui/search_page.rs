@@ -17,7 +17,8 @@ use adw::subclass::prelude::*;
 use glib::subclass::Signal;
 use gtk::{gio, glib, pango};
 use tlacuache_core::entry::FileEntry;
-use tlacuache_core::search::{self, Found, Options, Query, Summary};
+use tlacuache_core::filetype::{self, FileCategory};
+use tlacuache_core::search::{self, Criteria, Found, Options, Summary};
 use tlacuache_core::summary::{SelectionSummary, ViewStatus};
 
 use crate::fs::display::display_path;
@@ -47,6 +48,11 @@ mod imp {
         pub root: OnceCell<gio::File>,
         pub show_hidden: std::cell::Cell<bool>,
         pub entry: gtk::SearchEntry,
+        /// Filtros de la búsqueda avanzada (10.5).
+        pub content: gtk::Entry,
+        pub types: OnceCell<gtk::DropDown>,
+        pub sizes: OnceCell<gtk::DropDown>,
+        pub dates: OnceCell<gtk::DropDown>,
         pub status: gtk::Label,
         pub spinner: gtk::Spinner,
         pub stop: gtk::Button,
@@ -139,7 +145,7 @@ impl SearchPage {
         imp.entry.connect_activate(glib::clone!(
             #[weak(rename_to = page)]
             self,
-            move |entry| page.start(&entry.text())
+            move |_| page.start()
         ));
         imp.entry.connect_stop_search(glib::clone!(
             #[weak(rename_to = page)]
@@ -201,6 +207,7 @@ impl SearchPage {
         imp.status.set_text(strings::SEARCH_HINT);
 
         self.append(&header);
+        self.append(&self.build_filters());
         self.append(&scrolled);
         self.append(&imp.status);
 
@@ -225,6 +232,52 @@ impl SearchPage {
         let _ = imp.store.set(store);
         let _ = imp.selection.set(selection);
         let _ = imp.column_view.set(column_view);
+    }
+
+    /// Fila de la búsqueda avanzada: texto del contenido y filtros de tipo,
+    /// tamaño y fecha. Enter en el contenido busca; cambiar un filtro busca
+    /// de nuevo.
+    fn build_filters(&self) -> gtk::Box {
+        let imp = self.imp();
+        imp.content
+            .set_placeholder_text(Some(strings::SEARCH_CONTENT));
+        imp.content.set_hexpand(true);
+        imp.content.connect_activate(glib::clone!(
+            #[weak(rename_to = page)]
+            self,
+            move |_| page.start()
+        ));
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        row.add_css_class("tl-pane-header");
+        row.append(&imp.content);
+        for (cell, labels) in [
+            (&imp.types, &strings::SEARCH_TYPES[..]),
+            (&imp.sizes, &strings::SEARCH_SIZES[..]),
+            (&imp.dates, &strings::SEARCH_DATES[..]),
+        ] {
+            let list = gtk::DropDown::from_strings(labels);
+            list.connect_selected_notify(glib::clone!(
+                #[weak(rename_to = page)]
+                self,
+                move |_| page.start()
+            ));
+            row.append(&list);
+            let _ = cell.set(list);
+        }
+        row
+    }
+
+    /// Criterios según lo escrito y los filtros elegidos.
+    fn criteria(&self) -> Criteria {
+        let imp = self.imp();
+        let selected = |cell: &OnceCell<gtk::DropDown>| cell.get().map_or(0, |d| d.selected());
+        let mut criteria = Criteria::name(&imp.entry.text())
+            .unwrap_or_default()
+            .with_content(&imp.content.text());
+        criteria.category = type_filter(selected(&imp.types));
+        criteria.size = size_filter(selected(&imp.sizes));
+        criteria.modified_within = date_filter(selected(&imp.dates));
+        criteria
     }
 
     fn set_title_text(&self, title: &str) {
@@ -265,18 +318,26 @@ impl SearchPage {
         }
     }
 
-    fn start(&self, text: &str) {
+    fn start(&self) {
         self.stop_search();
         let imp = self.imp();
-        let (Some(query), Some(root), Some(store)) = (
-            Query::new(text),
-            imp.root.get().and_then(gio::File::path),
-            imp.store.get(),
-        ) else {
+        let criteria = self.criteria();
+        let (Some(root), Some(store)) = (imp.root.get().and_then(gio::File::path), imp.store.get())
+        else {
             return;
         };
+        if criteria.is_empty() {
+            return;
+        }
         store.remove_all();
-        self.set_title_text(&strings::search_title(text.trim()));
+        let shown = [imp.entry.text(), imp.content.text()]
+            .into_iter()
+            .map(|t| t.trim().to_owned())
+            .find(|t| !t.is_empty());
+        match shown {
+            Some(text) => self.set_title_text(&strings::search_title(&text)),
+            None => self.set_title_text(strings::SEARCH_TAB),
+        }
         imp.status.set_text(strings::SEARCHING);
         imp.spinner.start();
         imp.stop.set_sensitive(true);
@@ -290,7 +351,7 @@ impl SearchPage {
             ..Options::default()
         };
         let (tx, rx) = async_channel::unbounded();
-        std::thread::spawn(move || worker(&root, &query, options, &cancel, &tx));
+        std::thread::spawn(move || worker(&root, &criteria, options, &cancel, &tx));
 
         glib::spawn_future_local(glib::clone!(
             #[weak(rename_to = page)]
@@ -397,14 +458,14 @@ impl SearchPage {
 /// Hilo de trabajo: recorre y manda lotes; al final, el resumen.
 fn worker(
     root: &Path,
-    query: &Query,
+    criteria: &Criteria,
     options: Options,
     cancel: &AtomicBool,
     tx: &async_channel::Sender<Message>,
 ) {
     let mut batch = Vec::new();
     let mut last = Instant::now();
-    let summary = search::walk(root, query, options, cancel, |found| {
+    let summary = search::walk(root, criteria, options, cancel, &category_of, |found| {
         batch.push((found.path.clone(), entry_for(&found)));
         if batch.len() >= BATCH || last.elapsed() >= BATCH_INTERVAL {
             let _ = tx.send_blocking(Message::Batch(std::mem::take(&mut batch)));
@@ -415,6 +476,63 @@ fn worker(
         let _ = tx.send_blocking(Message::Batch(batch));
     }
     let _ = tx.send_blocking(Message::Done(summary));
+}
+
+/// Tipo de un elemento para el filtro (en el hilo de trabajo): por su tipo
+/// MIME adivinado por el nombre, como en las vistas.
+fn category_of(path: &Path, name: &str, is_dir: bool) -> FileCategory {
+    use std::os::unix::fs::PermissionsExt;
+
+    if is_dir {
+        return FileCategory::Folder;
+    }
+    let content_type = gio::content_type_guess(Some(name), None).0;
+    let executable = std::fs::metadata(path).is_ok_and(|m| m.permissions().mode() & 0o111 != 0);
+    filetype::classify(Some(&content_type), name, false, executable)
+}
+
+/// Tipo elegido en el filtro (`strings::SEARCH_TYPES`, 0 = cualquiera).
+fn type_filter(index: u32) -> Option<FileCategory> {
+    match index {
+        1 => Some(FileCategory::Folder),
+        2 => Some(FileCategory::Document),
+        3 => Some(FileCategory::Pdf),
+        4 => Some(FileCategory::Spreadsheet),
+        5 => Some(FileCategory::Text),
+        6 => Some(FileCategory::Code),
+        7 => Some(FileCategory::Image),
+        8 => Some(FileCategory::Video),
+        9 => Some(FileCategory::Audio),
+        10 => Some(FileCategory::Archive),
+        11 => Some(FileCategory::Executable),
+        _ => None,
+    }
+}
+
+/// Tamaño elegido (`strings::SEARCH_SIZES`), en bytes como los muestra la
+/// app (`glib::format_size`, 1 MB = 1 000 000 bytes).
+fn size_filter(index: u32) -> Option<(u64, u64)> {
+    const MB: u64 = 1_000_000;
+    match index {
+        1 => Some((0, MB - 1)),
+        2 => Some((MB, 100 * MB)),
+        3 => Some((100 * MB + 1, u64::MAX)),
+        4 => Some((1000 * MB + 1, u64::MAX)),
+        _ => None,
+    }
+}
+
+/// Antigüedad máxima elegida (`strings::SEARCH_DATES`).
+fn date_filter(index: u32) -> Option<Duration> {
+    const DAY: u64 = 24 * 3600;
+    let days = match index {
+        1 => 1,
+        2 => 7,
+        3 => 30,
+        4 => 365,
+        _ => return None,
+    };
+    Some(Duration::from_secs(days * DAY))
 }
 
 /// Datos de un resultado (en el hilo de trabajo, sin GTK).
@@ -587,7 +705,7 @@ mod tests {
         let (tx, rx) = async_channel::unbounded();
         worker(
             dir.path(),
-            &Query::new("nota").unwrap(),
+            &Criteria::name("nota").unwrap(),
             Options::default(),
             &AtomicBool::new(false),
             &tx,

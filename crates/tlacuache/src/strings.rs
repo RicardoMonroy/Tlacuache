@@ -210,7 +210,39 @@ pub const NOTES_PLACEHOLDER: &str = "Escribe una nota para esta carpeta…";
 pub const NOTES_INDICATOR: &str = "Esta carpeta tiene notas (vista previa sin selección)";
 pub const SEARCH_LOCAL_ONLY: &str = "La búsqueda solo funciona en carpetas locales";
 pub const SEARCH_STOP: &str = "Detener la búsqueda (Esc)";
-pub const SEARCH_HINT: &str = "Escribe un nombre y pulsa Enter. Puedes usar * y ? como comodines.";
+pub const SEARCH_HINT: &str = "Escribe un nombre (puedes usar * y ? como comodines), un texto del contenido o elige filtros, y pulsa Enter.";
+pub const SEARCH_CONTENT: &str = "Texto dentro de los archivos";
+/// Filtro de tipo (el primero no filtra).
+pub const SEARCH_TYPES: [&str; 12] = [
+    "Cualquier tipo",
+    "Carpetas",
+    "Documentos",
+    "PDF",
+    "Hojas de cálculo",
+    "Texto",
+    "Código",
+    "Imágenes",
+    "Video",
+    "Audio",
+    "Comprimidos",
+    "Ejecutables",
+];
+/// Filtro de tamaño (el primero no filtra).
+pub const SEARCH_SIZES: [&str; 5] = [
+    "Cualquier tamaño",
+    "Menos de 1 MB",
+    "De 1 MB a 100 MB",
+    "Más de 100 MB",
+    "Más de 1 GB",
+];
+/// Filtro de fecha de modificación (el primero no filtra).
+pub const SEARCH_DATES: [&str; 5] = [
+    "Cualquier fecha",
+    "Últimas 24 horas",
+    "Última semana",
+    "Último mes",
+    "Último año",
+];
 pub const SEARCHING: &str = "Buscando…";
 pub const COLUMN_FOLDER: &str = "Carpeta";
 
