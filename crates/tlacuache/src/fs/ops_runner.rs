@@ -29,6 +29,7 @@ use glib::subclass::Signal;
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gio, glib};
+use tlacuache_core::archive::{self, ArchiveFormat};
 use tlacuache_core::names::numbered_variants;
 use tlacuache_core::ops::{
     ConflictAction, ConflictPolicy, Journal, OpId, OpKind, OpQueue, OpRequest, OpState, Operation,
@@ -261,6 +262,9 @@ impl OpsManager {
                         restore(&sources, &targets, &cancellable, &report).await
                     }
                     (OpKind::Untrash, _) => untrash(&sources, &cancellable, &report).await,
+                    (OpKind::Compress, Some(dest)) => {
+                        compress(&sources, &dest, &cancellable, &report).await
+                    }
                     _ => Err(glib::Error::new(
                         gio::IOErrorEnum::NotSupported,
                         strings::OP_NOT_SUPPORTED,
@@ -859,6 +863,89 @@ async fn delete_all(
     Ok(Journal::default())
 }
 
+/// Comprime `sources` (de una misma carpeta local) en `dest` con `bsdtar`;
+/// el formato sale de la extensión de `dest`. Falla si `dest` ya existe.
+/// Si se cancela o falla, borra el comprimido a medias.
+async fn compress(
+    sources: &[gio::File],
+    dest: &gio::File,
+    cancellable: &gio::Cancellable,
+    report: &Report,
+) -> Result<Journal, glib::Error> {
+    let local_only = || error(gio::IOErrorEnum::NotSupported, strings::COMPRESS_LOCAL_ONLY);
+    let archive = dest.path().ok_or_else(local_only)?;
+    let parent = sources
+        .first()
+        .and_then(gio::File::parent)
+        .and_then(|p| p.path())
+        .ok_or_else(local_only)?;
+    let names = sources
+        .iter()
+        .map(|f| {
+            f.path()
+                .filter(|p| p.parent() == Some(parent.as_path()))
+                .and_then(|p| p.file_name().map(std::ffi::OsStr::to_owned))
+                .ok_or_else(local_only)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let name = archive
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let format = ArchiveFormat::from_name(&name)
+        .ok_or_else(|| error(gio::IOErrorEnum::InvalidFilename, strings::OP_NOT_SUPPORTED))?;
+    if existing(dest).await?.is_some() {
+        return Err(error(gio::IOErrorEnum::Exists, &strings::op_exists(&name)));
+    }
+    let program = glib::find_program_in_path("bsdtar")
+        .ok_or_else(|| error(gio::IOErrorEnum::NotFound, strings::COMPRESS_NO_TOOL))?;
+    report(&Progress {
+        current: Some(name.clone()),
+        ..Progress::default()
+    });
+
+    let mut argv = vec![program.into_os_string()];
+    argv.extend(archive::compress_args(format, &archive, &parent, &names));
+    let argv: Vec<&std::ffi::OsStr> = argv.iter().map(|a| a.as_os_str()).collect();
+    let process = gio::Subprocess::newv(
+        &argv,
+        gio::SubprocessFlags::STDOUT_SILENCE | gio::SubprocessFlags::STDERR_PIPE,
+    )?;
+    let on_cancel = cancellable.connect_cancelled_local(glib::clone!(
+        #[weak]
+        process,
+        move |_| process.force_exit()
+    ));
+    let result = process.communicate_utf8_future(None).await;
+    if let Some(handler) = on_cancel {
+        cancellable.disconnect_cancelled(handler);
+    }
+    let failure = match result {
+        _ if cancellable.is_cancelled() => {
+            Some(error(gio::IOErrorEnum::Cancelled, strings::OP_CANCELLED))
+        }
+        Err(err) => Some(err),
+        Ok(_) if process.is_successful() => None,
+        Ok((_, stderr)) => {
+            let message = stderr
+                .as_deref()
+                .and_then(|e| e.lines().rfind(|l| !l.trim().is_empty()))
+                .unwrap_or("bsdtar")
+                .to_owned();
+            Some(error(gio::IOErrorEnum::Failed, &message))
+        }
+    };
+    if let Some(err) = failure {
+        // El comprimido a medias es nuestro: no sirve, se borra.
+        let _ = dest.delete_future(glib::Priority::DEFAULT).await;
+        return Err(err);
+    }
+    Ok(Journal {
+        created: vec![dest.uri().to_string()],
+        ..Journal::default()
+    })
+}
+
 /// Crea carpetas (`dirs`) o archivos vacíos. Falla si ya existen.
 async fn create_items(items: &[gio::File], dirs: bool) -> Result<Journal, glib::Error> {
     for item in items {
@@ -1213,6 +1300,51 @@ mod tests {
             &no_report(),
             resolver,
         ))
+    }
+
+    /// Comprime con `bsdtar` real (se omite si no está): crea el `.zip`
+    /// con los nombres relativos, no pisa uno existente y lo deja para
+    /// deshacer (`created`).
+    #[test]
+    fn compress_creates_archive_and_never_overwrites() {
+        if glib::find_program_in_path("bsdtar").is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        fs::create_dir(tmp.path().join("carpeta ñ")).unwrap();
+        fs::write(tmp.path().join("carpeta ñ/a.txt"), "hola").unwrap();
+        fs::write(tmp.path().join("-rf"), "x").unwrap();
+        let sources = [
+            file(&tmp.path().join("carpeta ñ")),
+            file(&tmp.path().join("-rf")),
+        ];
+        let archive = tmp.path().join("salida.zip");
+        let compress_to = |dest: &Path| {
+            block_on(compress(
+                &sources,
+                &file(dest),
+                &gio::Cancellable::new(),
+                &no_report(),
+            ))
+        };
+
+        let journal = compress_to(&archive).unwrap();
+        assert_eq!(journal.created, [file(&archive).uri().to_string()]);
+        let list = std::process::Command::new("bsdtar")
+            .arg("-tf")
+            .arg(&archive)
+            .output()
+            .unwrap();
+        let list = String::from_utf8_lossy(&list.stdout);
+        assert!(
+            list.contains("carpeta ñ/a.txt") && list.contains("-rf"),
+            "{list}"
+        );
+
+        let before = fs::read(&archive).unwrap();
+        let err = compress_to(&archive).unwrap_err();
+        assert!(err.matches(gio::IOErrorEnum::Exists));
+        assert_eq!(fs::read(&archive).unwrap(), before);
     }
 
     #[test]

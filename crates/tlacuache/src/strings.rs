@@ -67,6 +67,15 @@ pub const ACTION_REPLACE: &str = "Reemplazar";
 pub const ACTION_MERGE: &str = "Combinar";
 pub const OP_RESTORING: &str = "Restaurando";
 pub const OP_RESTORED: &str = "Restaurados";
+pub const OP_COMPRESSED: &str = "Comprimidos";
+pub const OP_COMPRESSING: &str = "Comprimiendo";
+pub const COMPRESS_ELLIPSIS: &str = "Comprimir…";
+pub const COMPRESS_TITLE: &str = "Comprimir";
+pub const ACTION_COMPRESS: &str = "Comprimir";
+pub const COMPRESS_FORMAT: &str = "Formato";
+pub const COMPRESS_NO_TOOL: &str = "Para comprimir hace falta bsdtar (paquete libarchive en Arch, libarchive-tools en Debian y Ubuntu, bsdtar en Fedora)";
+pub const COMPRESS_LOCAL_ONLY: &str =
+    "Solo se pueden comprimir archivos locales de una misma carpeta";
 pub const OP_CREATED: &str = "Creados";
 pub const OP_RENAMED: &str = "Renombrados";
 pub const OP_QUEUED: &str = "En cola";
@@ -427,6 +436,7 @@ pub fn op_title(kind: OpKind, what: &str, dest: Option<&str>) -> String {
         OpKind::CreateFile => format!("Crear archivo {what}"),
         OpKind::Restore => format!("Restaurar {what}"),
         OpKind::Untrash => format!("Sacar de la papelera {what}"),
+        OpKind::Compress => arrow("Comprimir"),
     }
 }
 

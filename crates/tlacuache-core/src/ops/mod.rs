@@ -35,6 +35,9 @@ pub enum OpKind {
     /// Sacar de la papelera los elementos cuyas rutas originales son
     /// `sources` (deshacer enviar a la papelera).
     Untrash,
+    /// Comprimir `sources` (de una misma carpeta) en el archivo `dest`; el
+    /// formato sale de su extensión (`core::archive`).
+    Compress,
 }
 
 /// Lo necesario para encolar una operación.

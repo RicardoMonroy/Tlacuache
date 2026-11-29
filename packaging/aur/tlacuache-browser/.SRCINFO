@@ -12,6 +12,7 @@ pkgbase = tlacuache-browser
 	depends = vte4
 	depends = gtksourceview5
 	depends = poppler-glib
+	depends = libarchive
 	depends = gdk-pixbuf2
 	depends = glib2
 	depends = cairo

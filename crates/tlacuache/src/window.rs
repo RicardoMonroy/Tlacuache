@@ -9,6 +9,7 @@ use std::rc::Rc;
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use gtk::{gdk, gio, glib};
+use tlacuache_core::archive::{self, ArchiveFormat};
 use tlacuache_core::config::Config;
 use tlacuache_core::names;
 use tlacuache_core::ops::{ConflictAction, OpId, OpKind, OpState};
@@ -185,6 +186,9 @@ mod imp {
             );
             klass.install_action("folder.open-with-other", None, |window, _, _| {
                 window.open_with_other(true);
+            });
+            klass.install_action("files.compress", None, |window, _, _| {
+                window.compress_selection();
             });
             klass.install_action("files.add-favorite", None, |window, _, _| {
                 window.add_selection_to_favorites();
@@ -847,6 +851,7 @@ impl TlacuacheWindow {
             "files.open",
             "files.open-with",
             "files.open-with-other",
+            "files.compress",
             "files.add-favorite",
             "files.copy-path",
             "files.properties",
@@ -973,6 +978,81 @@ impl TlacuacheWindow {
                         window.show_toast(strings::OPEN_FAILED_APP);
                     }
                 }
+            }
+        ));
+    }
+
+    /// «Comprimir…»: pide nombre y formato (los que el `bsdtar` instalado
+    /// puede crear) y encola la operación en la carpeta actual.
+    fn compress_selection(&self) {
+        let Some(pane) = self.active_pane() else {
+            return;
+        };
+        let infos = pane.selected_infos();
+        let Some(dir) = pane.current_directory() else {
+            return;
+        };
+        if infos.is_empty() {
+            return;
+        }
+        if dir.path().is_none() {
+            self.show_toast(strings::COMPRESS_LOCAL_ONLY);
+            return;
+        }
+        glib::spawn_future_local(glib::clone!(
+            #[weak(rename_to = window)]
+            self,
+            async move {
+                let formats = archive_formats().await;
+                if formats.is_empty() {
+                    window.show_toast(strings::COMPRESS_NO_TOOL);
+                    return;
+                }
+                let names: Vec<String> = infos
+                    .iter()
+                    .map(|i| crate::fs::display::display_name(&i.file))
+                    .collect();
+                let names: Vec<&str> = names.iter().map(String::as_str).collect();
+                let single_dir = matches!(infos.as_slice(), [only] if only.is_dir);
+                let stem = archive::default_stem(
+                    &names,
+                    single_dir,
+                    &crate::fs::display::display_name(&dir),
+                );
+                let labels: Vec<&str> = formats.iter().map(|f| f.extension()).collect();
+                let format_list = gtk::DropDown::from_strings(&labels);
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+                row.append(&gtk::Label::new(Some(strings::COMPRESS_FORMAT)));
+                format_list.set_hexpand(true);
+                row.append(&format_list);
+                let all = stem.chars().count();
+                let Some(name) = window
+                    .ask_name(
+                        strings::COMPRESS_TITLE,
+                        strings::ACTION_COMPRESS,
+                        &stem,
+                        all,
+                        Some(row.upcast_ref()),
+                    )
+                    .await
+                else {
+                    return;
+                };
+                let Some(format) = usize::try_from(format_list.selected())
+                    .ok()
+                    .and_then(|i| formats.get(i).copied())
+                else {
+                    return;
+                };
+                // Si ya escribieron la extensión, no se repite.
+                let base = name.strip_suffix(format.extension()).unwrap_or(&name);
+                let target = dir.child(free_name(&dir, base, format.extension()).await);
+                let files: Vec<gio::File> = infos.into_iter().map(|i| i.file).collect();
+                window
+                    .imp()
+                    .ops
+                    .enqueue(OpKind::Compress, &files, Some(&target));
+                window.select_in_active(&target);
             }
         ));
     }
@@ -1139,6 +1219,7 @@ impl TlacuacheWindow {
                         strings::ACTION_RENAME,
                         &current,
                         stem,
+                        None,
                     )
                     .await;
                 let Some(new_name) = new_name.filter(|n| *n != current) else {
@@ -1172,10 +1253,10 @@ impl TlacuacheWindow {
             #[weak(rename_to = window)]
             self,
             async move {
-                let initial = free_name(&dir, base).await;
+                let initial = free_name(&dir, base, "").await;
                 let all = initial.chars().count();
                 let Some(name) = window
-                    .ask_name(title, strings::ACTION_CREATE, &initial, all)
+                    .ask_name(title, strings::ACTION_CREATE, &initial, all, None)
                     .await
                 else {
                     return;
@@ -1210,6 +1291,7 @@ impl TlacuacheWindow {
         accept: &str,
         initial: &str,
         select: usize,
+        extra: Option<&gtk::Widget>,
     ) -> Option<String> {
         let entry = gtk::Entry::builder()
             .text(initial)
@@ -1227,6 +1309,9 @@ impl TlacuacheWindow {
         dialog.set_response_appearance("accept", adw::ResponseAppearance::Suggested);
         dialog.set_default_response(Some("accept"));
         dialog.set_close_response("cancel");
+        if let Some(extra) = extra {
+            content.append(extra);
+        }
         dialog.set_extra_child(Some(&content));
 
         let validate = glib::clone!(
@@ -1509,9 +1594,28 @@ fn display_names(files: &[gio::File]) -> Vec<String> {
     files.iter().map(crate::fs::display::display_name).collect()
 }
 
+/// Formatos que el `bsdtar` instalado puede crear (vacío si no está).
+async fn archive_formats() -> Vec<ArchiveFormat> {
+    let Some(program) = glib::find_program_in_path("bsdtar") else {
+        return Vec::new();
+    };
+    let argv = [program.as_os_str(), std::ffi::OsStr::new("--version")];
+    let Ok(process) = gio::Subprocess::newv(&argv, gio::SubprocessFlags::STDOUT_PIPE) else {
+        return Vec::new();
+    };
+    match process.communicate_utf8_future(None).await {
+        Ok((Some(version), _)) => archive::available_formats(&version),
+        _ => Vec::new(),
+    }
+}
+
 /// Primer nombre libre en `dir`: `base`, `base (2)`, `base (3)`…
-async fn free_name(dir: &gio::File, base: &str) -> String {
-    for candidate in names::numbered_names(base).take(1000) {
+/// Primer nombre libre en `dir`: `base{ext}`, `base (2){ext}`…
+async fn free_name(dir: &gio::File, base: &str, ext: &str) -> String {
+    for candidate in names::numbered_names(base)
+        .map(|name| format!("{name}{ext}"))
+        .take(1000)
+    {
         let taken = dir
             .child(&candidate)
             .query_info_future(
@@ -1525,7 +1629,7 @@ async fn free_name(dir: &gio::File, base: &str) -> String {
             return candidate;
         }
     }
-    base.to_owned()
+    format!("{base}{ext}")
 }
 
 /// Operaciones inmediatas cuyo resultado ya se ve en la lista.
@@ -1542,5 +1646,6 @@ fn done_verb(kind: OpKind) -> &'static str {
         OpKind::Mkdir | OpKind::CreateFile => strings::OP_CREATED,
         OpKind::Rename | OpKind::RenameMany => strings::OP_RENAMED,
         OpKind::Restore | OpKind::Untrash => strings::OP_RESTORED,
+        OpKind::Compress => strings::OP_COMPRESSED,
     }
 }

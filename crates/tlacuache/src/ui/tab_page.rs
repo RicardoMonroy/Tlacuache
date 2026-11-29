@@ -701,6 +701,10 @@ fn items_menu(infos: &[SelectedInfo]) -> gio::Menu {
             (strings::ACTION_DELETE_ELLIPSIS, "files.delete"),
         ]),
     );
+    menu.append_section(
+        None,
+        &section(&[(strings::COMPRESS_ELLIPSIS, "files.compress")]),
+    );
     let extra = gio::Menu::new();
     if infos.iter().any(|i| i.is_dir) {
         extra.append(Some(strings::ADD_TO_FAVORITES), Some("files.add-favorite"));

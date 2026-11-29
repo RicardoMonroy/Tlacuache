@@ -53,7 +53,7 @@ pub fn undo_request(kind: OpKind, journal: &Journal) -> Option<OpRequest> {
         OpKind::Trash if !journal.trashed.is_empty() => {
             OpRequest::new(OpKind::Untrash, journal.trashed.clone(), None)
         }
-        OpKind::Mkdir | OpKind::CreateFile if !journal.created.is_empty() => {
+        OpKind::Mkdir | OpKind::CreateFile | OpKind::Compress if !journal.created.is_empty() => {
             OpRequest::new(OpKind::Trash, journal.created.clone(), None)
         }
         _ => return None,
@@ -64,6 +64,17 @@ pub fn undo_request(kind: OpKind, journal: &Journal) -> Option<OpRequest> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compress_undo_trashes_the_archive() {
+        let journal = Journal {
+            created: vec!["file:///tmp/a.zip".into()],
+            ..Journal::default()
+        };
+        let undo = undo_request(OpKind::Compress, &journal).unwrap();
+        assert_eq!(undo.kind, OpKind::Trash);
+        assert_eq!(undo.sources, ["file:///tmp/a.zip"]);
+    }
 
     fn pairs(list: &[(&str, &str)]) -> Journal {
         Journal {

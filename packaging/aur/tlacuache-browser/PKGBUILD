@@ -7,7 +7,7 @@ pkgdesc="Gestor de archivos con columnas Miller, doble panel y una terminal inte
 arch=('x86_64' 'aarch64')
 url="https://github.com/RicardoMonroy/Tlacuache"
 license=('GPL-3.0-or-later')
-depends=('gtk4' 'libadwaita' 'vte4' 'gtksourceview5' 'poppler-glib'
+depends=('gtk4' 'libadwaita' 'vte4' 'gtksourceview5' 'poppler-glib' 'libarchive'
          'gdk-pixbuf2' 'glib2' 'cairo' 'pango' 'gcc-libs' 'glibc')
 makedepends=('cargo')
 optdepends=('gst-plugins-good: reproducir video y audio en la vista previa'

@@ -332,5 +332,6 @@ fn verb(kind: OpKind) -> &'static str {
         OpKind::CreateFile => strings::OP_CREATING_FILE,
         OpKind::Rename | OpKind::RenameMany => strings::OP_RENAMING,
         OpKind::Restore | OpKind::Untrash => strings::OP_RESTORING,
+        OpKind::Compress => strings::OP_COMPRESSING,
     }
 }
