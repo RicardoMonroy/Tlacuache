@@ -16,6 +16,7 @@ use tlacuache_core::session::{self, Session, WindowSession};
 use tlacuache_core::theme_catalog::ThemeCatalog;
 
 use crate::fs::cut_marks;
+use crate::fs::file_item::SelectedInfo;
 use crate::fs::ops_runner::{Conflict, ConflictDecision, OpsManager, Resolver};
 use crate::strings;
 use crate::ui::ops_indicator::OpsIndicator;
@@ -25,6 +26,9 @@ use crate::ui::sidebar::Sidebar;
 
 /// Ancho mínimo de la barra lateral (px); el inicial viene de la sesión.
 const SIDEBAR_MIN_WIDTH: i32 = 140;
+
+/// Tipo MIME de las carpetas (`Abrir con` de la carpeta actual).
+const FOLDER_TYPE: &str = "inode/directory";
 
 mod imp {
     use super::*;
@@ -154,12 +158,25 @@ mod imp {
                 Some(&String::static_variant_type()),
                 |window, _, param| {
                     if let Some(app_id) = param.and_then(|p| p.get::<String>()) {
-                        window.open_selection_with(&app_id);
+                        window.open_with(&app_id, false);
                     }
                 },
             );
             klass.install_action("files.open-with-other", None, |window, _, _| {
-                window.open_with_other();
+                window.open_with_other(false);
+            });
+            // Lo mismo para la carpeta actual (menú de la zona vacía).
+            klass.install_action(
+                "folder.open-with",
+                Some(&String::static_variant_type()),
+                |window, _, param| {
+                    if let Some(app_id) = param.and_then(|p| p.get::<String>()) {
+                        window.open_with(&app_id, true);
+                    }
+                },
+            );
+            klass.install_action("folder.open-with-other", None, |window, _, _| {
+                window.open_with_other(true);
             });
             klass.install_action("files.add-favorite", None, |window, _, _| {
                 window.add_selection_to_favorites();
@@ -857,23 +874,46 @@ impl TlacuacheWindow {
         }
     }
 
-    /// Abrir con una app recomendada (por id) para el tipo del primero.
-    fn open_selection_with(&self, app_id: &str) {
-        let infos = self
-            .active_pane()
-            .map(Pane::selected_infos)
-            .unwrap_or_default();
+    /// Lo que abre «Abrir con»: la selección, o la carpeta actual si
+    /// `folder`.
+    fn open_targets(&self, folder: bool) -> Vec<SelectedInfo> {
+        let Some(pane) = self.active_pane() else {
+            return Vec::new();
+        };
+        if !folder {
+            return pane.selected_infos();
+        }
+        pane.current_directory()
+            .map(|file| SelectedInfo {
+                file,
+                is_dir: true,
+                content_type: Some(FOLDER_TYPE.to_owned()),
+            })
+            .into_iter()
+            .collect()
+    }
+
+    /// Abrir con una app (por id) los objetivos de `open_targets`.
+    fn open_with(&self, app_id: &str, folder: bool) {
+        let infos = self.open_targets(folder);
         let Some(content_type) = infos.first().and_then(|i| i.content_type.clone()) else {
             return;
         };
+        // La recomendada del menú, o cualquiera instalada (la elegida en
+        // «Otra aplicación…» para carpetas).
         let app = gio::AppInfo::recommended_for_type(&content_type)
             .into_iter()
+            .chain(gio::AppInfo::all())
             .find(|app| app.id().as_deref() == Some(app_id));
-        let Some(app) = app else {
-            return;
-        };
+        if let Some(app) = app {
+            self.launch_with(&app, &infos);
+        }
+    }
+
+    fn launch_with(&self, app: &gio::AppInfo, infos: &[SelectedInfo]) {
         let uris: Vec<String> = infos.iter().map(|i| i.file.uri().to_string()).collect();
         let context = WidgetExt::display(self).app_launch_context();
+        let app = app.clone();
         glib::spawn_future_local(glib::clone!(
             #[weak(rename_to = window)]
             self,
@@ -887,12 +927,32 @@ impl TlacuacheWindow {
         ));
     }
 
-    /// «Otra aplicación…»: el selector del sistema (portal) para el primero.
-    fn open_with_other(&self) {
-        let Some(file) = self.active_selection().0.into_iter().next() else {
+    /// «Otra aplicación…». Carpetas: todas las apps instaladas, y la
+    /// elegida se recuerda para carpetas (aparece en el submenú la próxima
+    /// vez). Archivos: el selector del sistema (portal) para el primero.
+    fn open_with_other(&self, folder: bool) {
+        let infos = self.open_targets(folder);
+        let Some(first) = infos.first() else {
             return;
         };
-        let launcher = gtk::FileLauncher::new(Some(&file));
+        if first.is_dir {
+            crate::ui::app_chooser::choose_app(
+                self,
+                FOLDER_TYPE,
+                glib::clone!(
+                    #[weak(rename_to = window)]
+                    self,
+                    move |app| {
+                        if let Err(err) = app.set_as_last_used_for_type(FOLDER_TYPE) {
+                            tracing::warn!("no se pudo recordar {}: {err}", app.name());
+                        }
+                        window.launch_with(&app, &infos);
+                    }
+                ),
+            );
+            return;
+        }
+        let launcher = gtk::FileLauncher::new(Some(&first.file));
         launcher.set_always_ask(true);
         glib::spawn_future_local(glib::clone!(
             #[weak(rename_to = window)]

@@ -668,6 +668,8 @@ fn section(items: &[(&str, &str)]) -> gio::Menu {
 
 /// Máximo de apps en «Abrir con».
 const OPEN_WITH_LIMIT: usize = 8;
+/// Tipo MIME de las carpetas.
+const FOLDER_TYPE: &str = "inode/directory";
 
 fn items_menu(infos: &[SelectedInfo]) -> gio::Menu {
     let menu = gio::Menu::new();
@@ -677,23 +679,10 @@ fn items_menu(infos: &[SelectedInfo]) -> gio::Menu {
         .first()
         .and_then(|i| i.content_type.clone())
         .unwrap_or_else(|| "application/octet-stream".to_owned());
-    let open_with = gio::Menu::new();
-    for app in gio::AppInfo::recommended_for_type(&content_type)
-        .into_iter()
-        .take(OPEN_WITH_LIMIT)
-    {
-        let Some(id) = app.id() else {
-            continue;
-        };
-        let item = gio::MenuItem::new(Some(&app.display_name()), None);
-        item.set_action_and_target_value(Some("files.open-with"), Some(&id.to_variant()));
-        open_with.append_item(&item);
-    }
-    open_with.append(
-        Some(strings::OPEN_WITH_OTHER),
-        Some("files.open-with-other"),
+    open.append_submenu(
+        Some(strings::OPEN_WITH),
+        &open_with_menu(&content_type, "files"),
     );
-    open.append_submenu(Some(strings::OPEN_WITH), &open_with);
     menu.append_section(None, &open);
 
     menu.append_section(
@@ -722,8 +711,40 @@ fn items_menu(infos: &[SelectedInfo]) -> gio::Menu {
     menu
 }
 
+/// Submenú «Abrir con»: apps recomendadas para `content_type` y «Otra
+/// aplicación…». `scope` es `files` (la selección) o `folder` (la carpeta
+/// actual).
+fn open_with_menu(content_type: &str, scope: &str) -> gio::Menu {
+    let menu = gio::Menu::new();
+    for app in gio::AppInfo::recommended_for_type(content_type)
+        .into_iter()
+        .take(OPEN_WITH_LIMIT)
+    {
+        let Some(id) = app.id() else {
+            continue;
+        };
+        let item = gio::MenuItem::new(Some(&app.display_name()), None);
+        item.set_action_and_target_value(
+            Some(&format!("{scope}.open-with")),
+            Some(&id.to_variant()),
+        );
+        menu.append_item(&item);
+    }
+    menu.append(
+        Some(strings::OPEN_WITH_OTHER),
+        Some(&format!("{scope}.open-with-other")),
+    );
+    menu
+}
+
 fn folder_menu() -> gio::Menu {
     let menu = gio::Menu::new();
+    let open = gio::Menu::new();
+    open.append_submenu(
+        Some(strings::OPEN_WITH),
+        &open_with_menu(FOLDER_TYPE, "folder"),
+    );
+    menu.append_section(None, &open);
     menu.append_section(
         None,
         &section(&[(strings::ACTION_PASTE, "clipboard.paste")]),

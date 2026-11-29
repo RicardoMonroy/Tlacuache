@@ -105,6 +105,15 @@ Surgió al usar la app instalada (2026-10-06): con **Opera** descargando en `~/D
 - [x] **R.4 Carpetas sin aviso de cambios**: en montajes de red o FUSE (OneDrive con onedriver, sshfs, rclone, SFTP por GVfs) o sin monitor, revisión periódica ligera solo mientras la carpeta está a la vista: se resincroniza cada 3 s, o diez veces lo que tardó la última lectura (máximo 30 s), y al volver a verla. CA: un archivo creado en el remoto aparece en pocos segundos sin recargar.
 - [ ] **R.5 (idea, bloqueada) Estado de sincronización con la nube**: mostrar en cada archivo de una carpeta en la nube si está subiendo, pendiente o sincronizado. Depende de que el cliente exponga ese estado: onedriver 0.15.0 no lo hace (sin atributos extendidos ni servicio en D-Bus; comprobado el 2026-10-06). Revisar versiones nuevas de onedriver u otros clientes (rclone, abraunegg/onedrive) antes de diseñarla. CA: definir cuando haya una fuente fiable del estado.
 
+## Hito 10 — Menús, comprimidos y búsqueda avanzada
+Pedido el 2026-11-28 al usar la app a diario. Orden acordado: 10.1 → 10.2 → 10.3 → 10.4 → 10.5.
+
+- [x] **10.1 «Abrir con» en carpetas**: en carpetas, «Otra aplicación…» ofrece todas las apps (VS Code no declara `inode/directory`) y la elegida se recuerda para carpetas, así aparece en el submenú la siguiente vez; «Abrir con» también en el menú de la zona vacía (carpeta actual). CA: abrir una carpeta con VS Code desde el menú y que VS Code aparezca después en el submenú.
+- [ ] **10.2 Búsqueda en los menús**: «Buscar…» (Ctrl+F) en el menú principal y en el de la carpeta. CA: se abre la pestaña de búsqueda desde ambos menús.
+- [ ] **10.3 Comprimir**: «Comprimir…» en el menú de uno o varios elementos; diálogo con nombre y formato (`.zip`, `.7z`, `.tar.gz`, `.tar.xz`, `.tar.zst`, `.tar`, solo los que el sistema pueda crear, con `bsdtar`); corre en la cola de operaciones con cancelación, y Ctrl+Z manda el archivo comprimido a la papelera. CA: comprimir una carpeta y dos archivos en cada formato y abrir el resultado.
+- [ ] **10.4 Descomprimir**: «Extraer aquí» y «Extraer en una carpeta» para archivos comprimidos, en la cola de operaciones y con deshacer. CA: extraer cada formato de la 10.3 sin pisar archivos existentes.
+- [ ] **10.5 Búsqueda avanzada**: además del nombre (con comodines), buscar dentro del contenido de los archivos y filtrar por tipo, tamaño y fecha de modificación, en segundo plano y cancelable. CA: encontrar archivos por una frase de su contenido en `~/Projects` sin trabar la app, y combinar un filtro de tipo con uno de fecha.
+
 ## Hito 9 — Empaquetado para otras distribuciones
 Acordado: primero paquetes nativos para las distribuciones recientes (casi sin costo), luego Flatpak para todas las demás. Versiones consultadas el 2026-10-05: Debian 13 trae GTK 4.18 / libadwaita 1.7 / VTE 0.80 / GtkSourceView 5.16; Ubuntu 26.04 LTS y Fedora 44, GTK 4.22 / libadwaita 1.9; Fedora 43, GTK 4.20 / libadwaita 1.8; Ubuntu 24.04 LTS (GTK 4.14) queda fuera de los paquetes nativos y se cubre con Flatpak. Piso real: GTK ≥ 4.16 y libadwaita ≥ 1.6 (variables CSS de los temas). Requiere el repositorio publicado en GitHub (9.2 en adelante).
 
