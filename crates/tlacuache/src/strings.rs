@@ -192,6 +192,7 @@ pub const VIEW_COLUMNS: &str = "Columnas (Ctrl+1)";
 pub const VIEW_DETAILS: &str = "Detalles (Ctrl+2)";
 pub const VIEW_ICONS: &str = "Íconos (Ctrl+3)";
 pub const SEARCH_TAB: &str = "Buscar";
+pub const SEARCH_MENU: &str = "Buscar…";
 pub const NOTES_PLACEHOLDER: &str = "Escribe una nota para esta carpeta…";
 pub const NOTES_INDICATOR: &str = "Esta carpeta tiene notas (vista previa sin selección)";
 pub const SEARCH_LOCAL_ONLY: &str = "La búsqueda solo funciona en carpetas locales";

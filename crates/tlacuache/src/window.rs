@@ -103,6 +103,14 @@ mod imp {
                 glib::Propagation::Stop
             });
             // Copiar/mover la selección del panel activo al otro.
+            // Buscar desde el menú principal: en el panel activo (Ctrl+F).
+            klass.install_action("panes.search", None, |window, _, _| {
+                if let Some(pane) = window.active_pane()
+                    && let Err(err) = pane.activate_action("pane.search", None)
+                {
+                    tracing::warn!("no se pudo abrir la búsqueda: {err}");
+                }
+            });
             klass.install_action("panes.copy-to-other", None, |window, _, _| {
                 window.transfer_selection(OpKind::Copy);
             });
@@ -1443,6 +1451,13 @@ async fn conflict_details(conflict: &Conflict) -> Option<gtk::Grid> {
 }
 
 /// Menú principal: tema (radio) y Preferencias.
+/// «Buscar…» con su atajo (Ctrl+F) a la vista en el menú.
+pub fn search_menu_item(action: &str) -> gio::MenuItem {
+    let item = gio::MenuItem::new(Some(strings::SEARCH_MENU), Some(action));
+    item.set_attribute_value("accel", Some(&"<Control>f".to_variant()));
+    item
+}
+
 fn main_menu_button() -> gtk::MenuButton {
     let themes = gio::Menu::new();
     let available = crate::ui::theme_manager::get().map_or_else(
@@ -1457,6 +1472,7 @@ fn main_menu_button() -> gtk::MenuButton {
     let menu = gio::Menu::new();
     menu.append_submenu(Some(strings::MENU_THEME), &themes);
     let section = gio::Menu::new();
+    section.append_item(&search_menu_item("panes.search"));
     section.append(Some(strings::MENU_PREFERENCES), Some("app.preferences"));
     menu.append_section(None, &section);
     gtk::MenuButton::builder()

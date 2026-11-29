@@ -744,6 +744,7 @@ fn folder_menu() -> gio::Menu {
         Some(strings::OPEN_WITH),
         &open_with_menu(FOLDER_TYPE, "folder"),
     );
+    open.append_item(&crate::window::search_menu_item("pane.search"));
     menu.append_section(None, &open);
     menu.append_section(
         None,
