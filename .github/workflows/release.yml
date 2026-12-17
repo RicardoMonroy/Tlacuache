@@ -31,7 +31,10 @@ jobs:
       - name: cargo-deb
         run: cargo install cargo-deb --locked --version 3.8.0
       - name: Construir el .deb
-        run: cargo deb -p tlacuache -- --locked
+        # cargo-deb compila solo `tlacuache`; la TUI se compila antes (11.2).
+        run: |
+          cargo build --release --locked -p tlacuache-tui
+          cargo deb -p tlacuache -- --locked
       - uses: actions/upload-artifact@v7
         with:
           name: deb
@@ -52,8 +55,8 @@ jobs:
         run: cargo install cargo-generate-rpm --locked --version 0.21.0
       - name: Construir el .rpm
         run: |
-          cargo build --release --locked -p tlacuache
-          strip -s target/release/tlacuache
+          cargo build --release --locked -p tlacuache -p tlacuache-tui
+          strip -s target/release/tlacuache target/release/tlacuache-tui
           cargo generate-rpm -p crates/tlacuache
       - uses: actions/upload-artifact@v7
         with:
@@ -91,11 +94,13 @@ jobs:
       - name: Comprobar lo instalado
         run: |
           test -x /usr/bin/tlacuache
+          test -x /usr/bin/tlacuache-tui
+          test -f /usr/share/applications/io.github.RicardoMonroy.Tlacuache.Tui.desktop
           test -f /usr/share/applications/io.github.RicardoMonroy.Tlacuache.desktop
           test -f /usr/share/metainfo/io.github.RicardoMonroy.Tlacuache.metainfo.xml
           test -f /usr/share/icons/hicolor/scalable/apps/io.github.RicardoMonroy.Tlacuache.svg
           # Todas las bibliotecas del binario se resuelven.
-          if ldd /usr/bin/tlacuache | grep "not found"; then exit 1; fi
+          if ldd /usr/bin/tlacuache /usr/bin/tlacuache-tui | grep "not found"; then exit 1; fi
 
   publish:
     name: Publicar el release

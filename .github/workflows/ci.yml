@@ -38,7 +38,7 @@ jobs:
       - name: Metadatos AppStream y .desktop
         run: |
           appstreamcli validate --no-net --explain data/io.github.RicardoMonroy.Tlacuache.metainfo.xml
-          desktop-file-validate data/io.github.RicardoMonroy.Tlacuache.desktop
+          desktop-file-validate data/io.github.RicardoMonroy.Tlacuache.desktop data/io.github.RicardoMonroy.Tlacuache.Tui.desktop
 
   distros:
     name: ${{ matrix.name }} (compilación y pruebas)

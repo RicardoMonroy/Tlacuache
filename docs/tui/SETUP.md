@@ -108,30 +108,21 @@ valores por defecto. Para tener la plantilla comentada:
 mkdir -p ~/.config/tlacuache-tui
 tlacuache-tui --print-default-config > ~/.config/tlacuache-tui/config.toml
 ```
-(el script de instalación lo hace por ti si el archivo no existe).
+(sin el archivo, la TUI usa los valores por defecto).
 
 ## Instalación para usuario único (sin privilegios de root)
 
-El script `scripts/install-local.sh` instala la aplicación en `~/.local`:
+La TUI se instala junto con la interfaz gráfica (ADR-018, tarea 11.2) con el script del repositorio:
 
 ```bash
-./scripts/install-local.sh             # binario y configuración
-./scripts/install-local.sh --desktop   # además, lanzador para el menú de aplicaciones
+./scripts/install-local.sh
 ```
 
-Esto hará:
-1. Compilar la versión release (`cargo build --release -p tlacuache-tui`).
-2. Copiar el binario a `${PREFIX:-~/.local}/bin/tlacuache-tui`.
-3. Si no existe `~/.config/tlacuache-tui/config.toml`, escribir la plantilla comentada
-   (obtenida con `tlacuache-tui --print-default-config`). Un config existente **nunca** se sobrescribe.
-4. Copiar los temas incluidos (`crates/tlacuache-tui-core/resources/themes/*.toml`, si los hay) a
-   `~/.config/tlacuache-tui/themes/`, solo los que no existan ya ahí.
-5. Con `--desktop`: instalar `~/.local/share/applications/tlacuache-tui.desktop` (`Terminal=true`,
-   para lanzarlo desde el menú del escritorio dentro de una terminal).
-6. Avisar si `~/.local/bin` no está en el `PATH`.
-
-Se respetan `XDG_CONFIG_HOME` y `XDG_DATA_HOME`. Para instalar en otro prefijo:
-`PREFIX=/opt/tlacuache ./scripts/install-local.sh`.
+Esto compila ambas interfaces en release y copia en `~/.local` los binarios `tlacuache` y
+`tlacuache-tui`, sus lanzadores (`io.github.RicardoMonroy.Tlacuache.Tui.desktop` tiene
+`Terminal=true`, para abrirla desde el menú del escritorio dentro de una terminal), el ícono y los
+metadatos. Los temas van incluidos en el binario; la configuración se lee de
+`~/.config/tlacuache-tui/config.toml` si existe (plantilla: `tlacuache-tui --print-default-config`).
 
 Para ejecutar después de la instalación:
 ```bash
@@ -145,20 +136,9 @@ source ~/.bashrc
 
 ## Instalación a nivel de sistema (requiere sudo)
 
-Se puede empaquetar de forma manual para pruebas:
-
-```bash
-# Compilar en release
-cargo build --release --locked
-
-# Copiar binario
-sudo cp target/release/tlacuache-tui /usr/local/bin/
-
-```
-
-Luego se ejecuta con `tlacuache-tui` en una terminal. (El repositorio todavía no incluye archivo
-desktop ni íconos para una instalación de sistema; `scripts/install-local.sh --desktop` genera el
-lanzador para el usuario).
+Los paquetes del proyecto (`.deb` y `.rpm` de cada versión, y el PKGBUILD de
+`packaging/aur/`) instalan `tlacuache-tui` en `/usr/bin` junto con la interfaz gráfica. Ver el
+README de la raíz.
 
 ## Prueba rápida después de instalar
 
@@ -231,9 +211,9 @@ Luego reinstala con `scripts/install-local.sh` (conserva tu configuración) o co
 
 ### Instalación local (scripts/install-local.sh)
 ```bash
-./scripts/install-local.sh --uninstall   # usa el mismo PREFIX que al instalar
+./scripts/install-local.sh --uninstall
 ```
-Borra el binario y el archivo `.desktop`; la configuración no se toca. Para borrarla también:
+Borra los binarios, los lanzadores, el ícono y los metadatos de ambas interfaces; la configuración no se toca. Para borrarla también:
 ```bash
 rm -rf ~/.config/tlacuache-tui
 ```

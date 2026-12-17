@@ -46,6 +46,7 @@
   <launchable type="desktop-id">io.github.RicardoMonroy.Tlacuache.desktop</launchable>
   <provides>
     <binary>tlacuache</binary>
+    <binary>tlacuache-tui</binary>
   </provides>
 
   <url type="homepage">https://github.com/RicardoMonroy/Tlacuache</url>

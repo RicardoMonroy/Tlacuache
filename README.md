@@ -82,11 +82,10 @@ Ver [`packaging/aur/README.md`](packaging/aur/README.md).
 Para instalar solo para tu usuario, sin paquete, en `~/.local`:
 
 ```bash
-scripts/install-local.sh        # interfaz gráfica
-scripts/install-local-tui.sh    # interfaz de terminal (--desktop añade su lanzador)
+scripts/install-local.sh
 ```
 
-Por ahora los paquetes instalan solo la interfaz gráfica; incluir también la de terminal es la tarea 11.2 del [roadmap](docs/ROADMAP.md).
+Los paquetes y el script instalan las dos interfaces: `tlacuache` (gráfica) y `tlacuache-tui` (terminal), cada una con su lanzador.
 
 ## Atajos de teclado
 

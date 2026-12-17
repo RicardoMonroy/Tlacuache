@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Tlacuache TUI
+GenericName=Gestor de archivos para la terminal
+Comment=Gestor de archivos de doble panel con terminal integrada, en la terminal
+Exec=tlacuache-tui %f
+Icon=io.github.RicardoMonroy.Tlacuache
+Terminal=true
+Categories=ConsoleOnly;System;FileTools;FileManager;
+Keywords=archivos;carpetas;terminal;tui;files;folders;
