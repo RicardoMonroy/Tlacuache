@@ -14,7 +14,9 @@ optdepends=('gst-plugins-good: reproducir video y audio en la vista previa'
             'gst-libav: más formatos de video y audio'
             'ttf-jetbrains-mono: fuente monoespaciada de los temas')
 # El binario de release no lleva símbolos: sin paquete -debug vacío.
-options=('!debug')
+# !lto: GCC's LTO objects from the C deps (oniguruma via syntect) can't be
+# linked by rust-lld.
+options=('!debug' '!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 # Tras publicar la etiqueta v$pkgver en GitHub: updpkgsums
 sha256sums=('SKIP')

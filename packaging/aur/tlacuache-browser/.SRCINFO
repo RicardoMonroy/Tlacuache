@@ -23,6 +23,7 @@ pkgbase = tlacuache-browser
 	optdepends = gst-libav: más formatos de video y audio
 	optdepends = ttf-jetbrains-mono: fuente monoespaciada de los temas
 	options = !debug
+	options = !lto
 	source = tlacuache-browser-0.2.0.tar.gz::https://github.com/RicardoMonroy/Tlacuache/archive/refs/tags/v0.2.0.tar.gz
 	sha256sums = SKIP
 

@@ -2,7 +2,7 @@
 pkgname=tlacuache-browser-git
 _pkgname=tlacuache-browser
 _appid=io.github.RicardoMonroy.Tlacuache
-pkgver=0.2.0
+pkgver=0.2.3.r62.g164b1ef
 pkgrel=1
 pkgdesc="Gestor de archivos con columnas Miller, doble panel y una terminal integrada en cada panel (GTK4)"
 arch=('x86_64' 'aarch64')
@@ -17,7 +17,9 @@ optdepends=('gst-plugins-good: reproducir video y audio en la vista previa'
 provides=("$_pkgname")
 conflicts=("$_pkgname")
 # El binario de release no lleva símbolos: sin paquete -debug vacío.
-options=('!debug')
+# !lto: GCC's LTO objects from the C deps (oniguruma via syntect) can't be
+# linked by rust-lld.
+options=('!debug' '!lto')
 source=("$_pkgname::git+$url.git")
 sha256sums=('SKIP')
 
