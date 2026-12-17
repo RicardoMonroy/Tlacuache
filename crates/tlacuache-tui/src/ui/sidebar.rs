@@ -176,6 +176,8 @@ impl Sidebar {
         let selected = self.selected_entry().map(|e| e.path.clone());
         let (clouds, devices): (Vec<Volume>, Vec<Volume>) =
             mounted_volumes().into_iter().partition(Volume::is_cloud);
+        // No icon: with the default sidebar width an icon leaves no room for
+        // the usage bar
         let entries = |volumes: &[Volume], entry_type| {
             volumes
                 .iter()
@@ -219,7 +221,8 @@ impl Sidebar {
                     SidebarEntry {
                         name,
                         path,
-                        icon: "",
+                        // Nerd Font star
+                        icon: "\u{f005}",
                         entry_type: SidebarEntryType::Favorite,
                     }
                 })
@@ -413,13 +416,12 @@ impl Sidebar {
 
         // Inner width minus the highlight symbol column reserved on every row
         let row_width = area.width.saturating_sub(4) as usize;
-        // Same bar width on every drive and cloud so the bars line up
-        let widest_name = rows
+        // Same bar width on every drive and cloud so the bars line up; only
+        // their names count (a long place name would squeeze the bars away)
+        let widest_name = self
+            .devices
             .iter()
-            .filter_map(|row| match row {
-                Row::Entry(section, i) => self.entries(*section).get(*i),
-                Row::Header(_) => None,
-            })
+            .chain(&self.clouds)
             .map(|e| Line::from(format!("{} {}", e.icon, e.name)).width())
             .max()
             .unwrap_or(0);
