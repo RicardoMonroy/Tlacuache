@@ -73,6 +73,26 @@ pub struct EmbeddedTerminal {
     size: (u16, u16),
 }
 
+/// The terminal speaks UTF-8: without a UTF-8 character locale the shell's
+/// line editor (zsh's ZLE) mangles non-ASCII input, so `cd` to a folder with
+/// accents fails. True when no locale is set (makepkg, minimal SSH or
+/// services); an explicit non-UTF-8 `LC_ALL` is the user's choice and kept.
+fn needs_utf8_ctype(
+    lc_all: Option<String>,
+    lc_ctype: Option<String>,
+    lang: Option<String>,
+) -> bool {
+    let set = |v: &Option<String>| v.as_deref().is_some_and(|v| !v.is_empty());
+    if set(&lc_all) {
+        return false;
+    }
+    let effective = if set(&lc_ctype) { lc_ctype } else { lang };
+    !effective.is_some_and(|v| {
+        let v = v.to_ascii_lowercase();
+        v.contains("utf-8") || v.contains("utf8")
+    })
+}
+
 impl EmbeddedTerminal {
     pub fn spawn(cwd: &Path, shell: &str, rows: u16, cols: u16) -> Result<Self> {
         let shell = if shell.is_empty() {
@@ -123,6 +143,14 @@ impl EmbeddedTerminal {
             _ => {}
         }
         command.cwd(cwd);
+        let locale = |name: &str| {
+            command
+                .get_env(name)
+                .map(|v| v.to_string_lossy().into_owned())
+        };
+        if needs_utf8_ctype(locale("LC_ALL"), locale("LC_CTYPE"), locale("LANG")) {
+            command.env("LC_CTYPE", "C.UTF-8");
+        }
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
         let mut reader = pair.master.try_clone_reader()?;
@@ -156,6 +184,7 @@ impl EmbeddedTerminal {
             size: (rows, cols),
         };
         let parser = Arc::clone(&terminal.parser);
+        let reader_cwd = Arc::clone(&terminal.cwd);
         let exited = Arc::clone(&terminal.exited);
         let stopping = Arc::clone(&terminal.stopping);
         let writer = Arc::clone(&terminal.writer);
@@ -188,7 +217,25 @@ impl EmbeddedTerminal {
                             Ok(0) => break,
                             Ok(len) => {
                                 let Ok(mut parser) = parser.lock() else { break };
-                                parser.process(&bytes[..len]);
+                                // shortcut: vt100 0.16.2 can overflow in `Grid::col_wrap` on
+                                // some wrap/scroll sequences; start a clean screen instead of
+                                // losing the terminal. Drop when fixed upstream.
+                                let processed =
+                                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                                        parser.process(&bytes[..len])
+                                    }));
+                                if processed.is_err() {
+                                    let (rows, cols) = parser.screen().size();
+                                    *parser = vt100::Parser::new_with_callbacks(
+                                        rows,
+                                        cols,
+                                        1000,
+                                        DirectoryCallbacks {
+                                            cwd: Arc::clone(&reader_cwd),
+                                            replies: Vec::new(),
+                                        },
+                                    );
+                                }
                                 let replies = std::mem::take(&mut parser.callbacks_mut().replies);
                                 drop(parser);
                                 if !replies.is_empty() {
@@ -489,6 +536,19 @@ mod tests {
         assert!(cwd.lock().unwrap().is_empty());
         parser.process(b"\x1b[0c");
         assert_eq!(parser.callbacks().replies, b"\x1b[?1;2c");
+    }
+
+    #[test]
+    fn utf8_ctype_only_when_no_utf8_locale_is_set() {
+        let some = |v: &str| Some(v.to_string());
+        assert!(needs_utf8_ctype(None, None, None));
+        assert!(needs_utf8_ctype(None, None, some("")));
+        assert!(needs_utf8_ctype(None, None, some("C")));
+        assert!(!needs_utf8_ctype(None, None, some("es_MX.UTF-8")));
+        assert!(!needs_utf8_ctype(None, some("en_US.utf8"), some("C")));
+        assert!(needs_utf8_ctype(None, some("C"), some("es_MX.UTF-8")));
+        // An explicit LC_ALL wins and is respected
+        assert!(!needs_utf8_ctype(some("C"), None, None));
     }
 
     fn wait_for_cwd(terminal: &EmbeddedTerminal, expected: &Path) {
