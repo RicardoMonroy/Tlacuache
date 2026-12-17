@@ -15,28 +15,49 @@ use tlacuache_tui_core::theme::Theme;
 
 use crate::ui::theme::{color, fg};
 
-/// Sidebar section types
+/// Sidebar sections, drawn stacked in this order (empty ones are hidden)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SidebarSection {
     Places,
     Devices,
+    Clouds,
     Favorites,
+}
+
+impl SidebarSection {
+    const ALL: [Self; 4] = [Self::Places, Self::Devices, Self::Clouds, Self::Favorites];
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::Places => "Lugares",
+            Self::Devices => "Unidades",
+            Self::Clouds => "Nubes",
+            Self::Favorites => "Favoritos",
+        }
+    }
+}
+
+/// A row of the stacked list: a section header or one of its entries
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Row {
+    Header(SidebarSection),
+    Entry(SidebarSection, usize),
 }
 
 /// Sidebar state
 pub struct Sidebar {
-    /// Current section being viewed
-    current_section: SidebarSection,
-    /// Selected index within the current section
+    /// Selected row (always an entry, or 0 if there are none)
     selected_index: usize,
     /// List state for rendering
     list_state: ListState,
     /// Places entries
     places: Vec<SidebarEntry>,
-    /// Device entries
+    /// Local disks, and the volumes behind them (same order)
     devices: Vec<SidebarEntry>,
-    /// Volumes behind `devices`, same order
-    volumes: Vec<Volume>,
+    device_volumes: Vec<Volume>,
+    /// Cloud and network mounts, and the volumes behind them
+    clouds: Vec<SidebarEntry>,
+    cloud_volumes: Vec<Volume>,
     /// Favorites from every group, flattened
     favorites: Vec<SidebarEntry>,
     /// Whether sidebar is focused
@@ -47,17 +68,19 @@ impl Sidebar {
     /// Create a new sidebar
     pub fn new() -> Self {
         let mut sidebar = Self {
-            current_section: SidebarSection::Places,
             selected_index: 0,
-            list_state: ListState::default().with_selected(Some(0)),
+            list_state: ListState::default(),
             places: Vec::new(),
             devices: Vec::new(),
-            volumes: Vec::new(),
+            device_volumes: Vec::new(),
+            clouds: Vec::new(),
+            cloud_volumes: Vec::new(),
             favorites: Vec::new(),
             focused: false,
         };
         sidebar.load_places();
         sidebar.load_devices();
+        sidebar.select_row(sidebar.first_entry_row());
         sidebar
     }
 
@@ -147,26 +170,28 @@ impl Sidebar {
         }
     }
 
-    /// Load devices (mounted filesystems) with their sizes; called on load
-    /// and refresh, never per frame
+    /// Load mounted filesystems with their sizes, split into local disks
+    /// and clouds; called on load, refresh and focus, never per frame
     fn load_devices(&mut self) {
-        self.volumes = mounted_volumes();
-        self.devices = self
-            .volumes
-            .iter()
-            .map(|v| SidebarEntry {
-                name: v.display_name(),
-                path: v.mount_point.clone(),
-                icon: "",
-                entry_type: SidebarEntryType::Device,
-            })
-            .collect();
-        if self.current_section == SidebarSection::Devices {
-            self.selected_index = self
-                .selected_index
-                .min(self.devices.len().saturating_sub(1));
-            self.list_state.select(Some(self.selected_index));
-        }
+        let selected = self.selected_entry().map(|e| e.path.clone());
+        let (clouds, devices): (Vec<Volume>, Vec<Volume>) =
+            mounted_volumes().into_iter().partition(Volume::is_cloud);
+        let entries = |volumes: &[Volume], entry_type| {
+            volumes
+                .iter()
+                .map(|v| SidebarEntry {
+                    name: v.display_name(),
+                    path: v.mount_point.clone(),
+                    icon: "",
+                    entry_type,
+                })
+                .collect()
+        };
+        self.devices = entries(&devices, SidebarEntryType::Device);
+        self.clouds = entries(&clouds, SidebarEntryType::Cloud);
+        self.device_volumes = devices;
+        self.cloud_volumes = clouds;
+        self.reselect(selected);
     }
 
     /// Re-read the drives and their sizes (Ctrl+R)
@@ -176,6 +201,7 @@ impl Sidebar {
 
     /// Set favorite groups (paths may start with `~`)
     pub fn set_favorites(&mut self, groups: &[FavoriteGroup]) {
+        let selected = self.selected_entry().map(|e| e.path.clone());
         self.favorites = groups
             .iter()
             .flat_map(|group| {
@@ -199,175 +225,173 @@ impl Sidebar {
                 })
             })
             .collect();
+        self.reselect(selected);
     }
 
-    /// Get the currently selected entry
-    pub fn selected_entry(&self) -> Option<&SidebarEntry> {
-        let entries = self.current_entries();
-        entries.get(self.selected_index)
-    }
-
-    /// Get entries for current section
-    fn current_entries(&self) -> &[SidebarEntry] {
-        match self.current_section {
+    fn entries(&self, section: SidebarSection) -> &[SidebarEntry] {
+        match section {
             SidebarSection::Places => &self.places,
             SidebarSection::Devices => &self.devices,
+            SidebarSection::Clouds => &self.clouds,
             SidebarSection::Favorites => &self.favorites,
         }
     }
 
-    /// Get total count of entries in current section
-    fn current_entries_count(&self) -> usize {
-        match self.current_section {
-            SidebarSection::Places => self.places.len(),
-            SidebarSection::Devices => self.devices.len(),
-            SidebarSection::Favorites => self.favorites.len(),
+    fn volume(&self, section: SidebarSection, index: usize) -> Option<&Volume> {
+        match section {
+            SidebarSection::Devices => self.device_volumes.get(index),
+            SidebarSection::Clouds => self.cloud_volumes.get(index),
+            _ => None,
+        }
+    }
+
+    /// Every row in drawing order: each non-empty section's header, then
+    /// its entries
+    fn rows(&self) -> Vec<Row> {
+        SidebarSection::ALL
+            .into_iter()
+            .filter(|&section| !self.entries(section).is_empty())
+            .flat_map(|section| {
+                std::iter::once(Row::Header(section))
+                    .chain((0..self.entries(section).len()).map(move |i| Row::Entry(section, i)))
+            })
+            .collect()
+    }
+
+    fn first_entry_row(&self) -> usize {
+        self.rows()
+            .iter()
+            .position(|r| matches!(r, Row::Entry(..)))
+            .unwrap_or(0)
+    }
+
+    fn select_row(&mut self, row: usize) {
+        self.selected_index = row;
+        self.list_state.select(Some(row));
+    }
+
+    /// Keep the selection on the entry at `path` after the lists change, or
+    /// the first entry
+    fn reselect(&mut self, path: Option<PathBuf>) {
+        let rows = self.rows();
+        let row = path
+            .and_then(|path| {
+                rows.iter().position(|&row| {
+                    matches!(row, Row::Entry(s, i) if self.entries(s).get(i).is_some_and(|e| e.path == path))
+                })
+            })
+            .unwrap_or_else(|| self.first_entry_row());
+        self.select_row(row);
+    }
+
+    /// Get the currently selected entry
+    pub fn selected_entry(&self) -> Option<&SidebarEntry> {
+        match self.rows().get(self.selected_index)? {
+            Row::Entry(section, i) => self.entries(*section).get(*i),
+            Row::Header(_) => None,
+        }
+    }
+
+    /// Move the selection `steps` entries down (negative: up), skipping the
+    /// section headers
+    pub fn move_selection(&mut self, steps: isize) {
+        let rows = self.rows();
+        let mut row = self.selected_index;
+        for _ in 0..steps.unsigned_abs() {
+            let next = if steps > 0 {
+                (row + 1..rows.len()).find(|&r| matches!(rows[r], Row::Entry(..)))
+            } else {
+                (0..row).rev().find(|&r| matches!(rows[r], Row::Entry(..)))
+            };
+            match next {
+                Some(next) => row = next,
+                None => break,
+            }
+        }
+        self.select_row(row);
+    }
+
+    /// First entry of the previous (`forward = false`) or next section
+    fn jump_section(&mut self, forward: bool) {
+        let rows = self.rows();
+        let current = match rows.get(self.selected_index) {
+            Some(Row::Entry(section, _)) => *section,
+            _ => return,
+        };
+        let headers: Vec<usize> = rows
+            .iter()
+            .enumerate()
+            .filter_map(|(r, row)| matches!(row, Row::Header(_)).then_some(r))
+            .collect();
+        let Some(at) = headers
+            .iter()
+            .position(|&r| rows[r] == Row::Header(current))
+        else {
+            return;
+        };
+        let target = if forward {
+            headers.get(at + 1)
+        } else {
+            at.checked_sub(1).and_then(|i| headers.get(i))
+        };
+        if let Some(&header) = target {
+            self.select_row(header + 1);
         }
     }
 
     /// Handle key event
     pub fn handle_key(&mut self, key: KeyEvent) -> Result<Option<PathBuf>> {
         match (key.code, key.modifiers) {
-            (KeyCode::Up, KeyModifiers::NONE) => {
-                if self.selected_index > 0 {
-                    self.selected_index -= 1;
-                    self.list_state.select(Some(self.selected_index));
-                }
+            (KeyCode::Up, KeyModifiers::NONE) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
+                self.move_selection(-1);
             }
-            (KeyCode::Down, KeyModifiers::NONE) => {
-                let count = self.current_entries_count();
-                if self.selected_index + 1 < count {
-                    self.selected_index += 1;
-                    self.list_state.select(Some(self.selected_index));
-                }
+            (KeyCode::Down, KeyModifiers::NONE) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
+                self.move_selection(1);
             }
-            (KeyCode::Left, KeyModifiers::NONE) => {
-                // Collapse/expand or go to parent section
-                self.previous_section();
-            }
-            (KeyCode::Right, KeyModifiers::NONE) => {
-                // Expand or go to child
-                self.next_section();
-            }
+            (KeyCode::Left, KeyModifiers::NONE) => self.jump_section(false),
+            (KeyCode::Right, KeyModifiers::NONE) => self.jump_section(true),
             (KeyCode::Enter, KeyModifiers::NONE) => {
                 if let Some(entry) = self.selected_entry() {
                     return Ok(Some(entry.path.clone()));
                 }
             }
-            (KeyCode::Char('j'), KeyModifiers::NONE) => {
-                // Vim-style down
-                let count = self.current_entries_count();
-                if self.selected_index + 1 < count {
-                    self.selected_index += 1;
-                    self.list_state.select(Some(self.selected_index));
-                }
-            }
-            (KeyCode::Char('k'), KeyModifiers::NONE) => {
-                // Vim-style up
-                if self.selected_index > 0 {
-                    self.selected_index -= 1;
-                    self.list_state.select(Some(self.selected_index));
-                }
-            }
             (KeyCode::Char('g'), KeyModifiers::NONE) => {
-                // Go to top
-                self.selected_index = 0;
-                self.list_state.select(Some(0));
+                let first = self.first_entry_row();
+                self.select_row(first);
             }
             (KeyCode::Char('G'), KeyModifiers::SHIFT) => {
-                // Go to bottom
-                let count = self.current_entries_count();
-                if count > 0 {
-                    self.selected_index = count - 1;
-                    self.list_state.select(Some(self.selected_index));
-                }
+                self.move_selection(isize::MAX);
             }
             _ => {}
         }
         Ok(None)
     }
 
-    /// Click at (`x`, `y`) on a sidebar drawn in `area`. On the title
-    /// (top border) the left half goes to the previous section and the right
-    /// half to the next; on an entry it selects it and returns its path.
-    pub fn click(&mut self, area: Rect, x: u16, y: u16) -> Option<PathBuf> {
-        if y == area.y {
-            let title_width = Line::from(vec![
-                Span::raw(" ‹"),
-                Span::raw(self.section_title()),
-                Span::raw("› "),
-            ])
-            .width() as u16;
-            // The block draws its title right after the corner
-            if x < area.x + 1 + title_width / 2 {
-                self.previous_section();
-            } else {
-                self.next_section();
-            }
-            return None;
-        }
-        let index = self.entry_at(area, y)?;
-        self.selected_index = index;
-        self.list_state.select(Some(index));
+    /// Click at (`x`, `y`) on a sidebar drawn in `area`: on an entry it
+    /// selects it and returns its path; headers and borders do nothing
+    pub fn click(&mut self, area: Rect, _x: u16, y: u16) -> Option<PathBuf> {
+        let row = self.entry_at(area, y)?;
+        self.select_row(row);
         self.selected_entry().map(|e| e.path.clone())
     }
 
-    /// Entry drawn at screen row `y` of a sidebar drawn in `area`
+    /// Entry row drawn at screen row `y` of a sidebar drawn in `area`
+    /// (`None` on a header, a border or past the last row)
     pub fn entry_at(&self, area: Rect, y: u16) -> Option<usize> {
         let inner = Block::default().borders(Borders::ALL).inner(area);
         if y < inner.y || y >= inner.bottom() {
             return None;
         }
-        let index = self.list_state.offset() + (y - inner.y) as usize;
-        (index < self.current_entries_count()).then_some(index)
+        let row = self.list_state.offset() + (y - inner.y) as usize;
+        matches!(self.rows().get(row), Some(Row::Entry(..))).then_some(row)
     }
 
-    /// Move the selection by `delta` entries (mouse wheel)
-    pub fn move_selection(&mut self, delta: isize) {
-        let max = self.current_entries_count().saturating_sub(1);
-        self.selected_index = self.selected_index.saturating_add_signed(delta).min(max);
-        self.list_state.select(Some(self.selected_index));
-    }
-
-    /// Title of the current section
-    fn section_title(&self) -> &'static str {
-        match self.current_section {
-            SidebarSection::Places => " Lugares ",
-            SidebarSection::Devices => " Unidades ",
-            SidebarSection::Favorites => " Favoritos ",
-        }
-    }
-
-    /// Switch to previous section
-    fn previous_section(&mut self) {
-        self.current_section = match self.current_section {
-            SidebarSection::Places => SidebarSection::Favorites,
-            SidebarSection::Devices => SidebarSection::Places,
-            SidebarSection::Favorites => SidebarSection::Devices,
-        };
-        self.selected_index = 0;
-        self.list_state.select(Some(0));
-        if self.current_section == SidebarSection::Devices {
-            self.load_devices();
-        }
-    }
-
-    /// Switch to next section
-    fn next_section(&mut self) {
-        self.current_section = match self.current_section {
-            SidebarSection::Places => SidebarSection::Devices,
-            SidebarSection::Devices => SidebarSection::Favorites,
-            SidebarSection::Favorites => SidebarSection::Places,
-        };
-        self.selected_index = 0;
-        self.list_state.select(Some(0));
-        if self.current_section == SidebarSection::Devices {
-            self.load_devices();
-        }
-    }
-
-    /// Set focus state
+    /// Set focus state; gaining it re-reads the mounts (a drive or cloud may
+    /// have been mounted meanwhile)
     pub fn set_focused(&mut self, focused: bool) {
+        if focused && !self.focused {
+            self.load_devices();
+        }
         self.focused = focused;
     }
 
@@ -379,60 +403,60 @@ impl Sidebar {
     /// Render the sidebar
     pub fn render(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme) {
         self.focused = focused;
-
-        // Clone entries to avoid borrow checker issues
-        let entries: Vec<SidebarEntry> = match self.current_section {
-            SidebarSection::Places => self.places.clone(),
-            SidebarSection::Devices => self.devices.clone(),
-            SidebarSection::Favorites => self.favorites.clone(),
+        let rows = self.rows();
+        let style = if self.focused {
+            fg(theme.sidebar.foreground)
+        } else {
+            fg(theme.sidebar.foreground_inactive)
         };
+        let dim = fg(theme.foreground_inactive);
 
         // Inner width minus the highlight symbol column reserved on every row
         let row_width = area.width.saturating_sub(4) as usize;
-        // Same bar width on every row so the bars line up
-        let widest_name = entries
+        // Same bar width on every drive and cloud so the bars line up
+        let widest_name = rows
             .iter()
+            .filter_map(|row| match row {
+                Row::Entry(section, i) => self.entries(*section).get(*i),
+                Row::Header(_) => None,
+            })
             .map(|e| Line::from(format!("{} {}", e.icon, e.name)).width())
             .max()
             .unwrap_or(0);
         let bar_width = row_width.saturating_sub(widest_name + 1);
-        let items: Vec<ListItem> = entries
+        let items: Vec<ListItem> = rows
             .iter()
-            .enumerate()
-            .map(|(i, entry)| {
-                let style = if self.focused {
-                    fg(theme.sidebar.foreground)
-                } else {
-                    fg(theme.sidebar.foreground_inactive)
-                };
-
-                let mut spans = vec![
-                    Span::styled(format!("{} ", entry.icon), style),
-                    Span::styled(entry.name.clone(), style),
-                ];
-                let usage = (self.current_section == SidebarSection::Devices)
-                    .then(|| self.volumes.get(i).and_then(Volume::usage_percent))
-                    .flatten();
-                if let Some(percent) = usage {
-                    let used = Line::from(spans.clone()).width();
-                    let bar = usage_bar(percent, bar_width);
-                    if !bar.is_empty() {
-                        let bar_style = match UsageLevel::from_percent(percent) {
-                            UsageLevel::Normal => style,
-                            UsageLevel::Warning => fg(theme.colors.warning),
-                            UsageLevel::Critical => fg(theme.colors.error),
-                        };
-                        let pad = row_width.saturating_sub(used + bar.chars().count());
-                        spans.push(Span::raw(" ".repeat(pad)));
-                        spans.push(Span::styled(bar, bar_style));
+            .map(|row| match *row {
+                Row::Header(section) => ListItem::new(Line::from(Span::styled(
+                    section.title(),
+                    dim.add_modifier(Modifier::BOLD),
+                ))),
+                Row::Entry(section, i) => {
+                    let Some(entry) = self.entries(section).get(i) else {
+                        return ListItem::new(Line::default());
+                    };
+                    let mut spans = vec![
+                        Span::styled(format!("{} ", entry.icon), style),
+                        Span::styled(entry.name.clone(), style),
+                    ];
+                    if let Some(percent) = self.volume(section, i).and_then(Volume::usage_percent) {
+                        let used = Line::from(spans.clone()).width();
+                        let bar = usage_bar(percent, bar_width);
+                        if !bar.is_empty() {
+                            let bar_style = match UsageLevel::from_percent(percent) {
+                                UsageLevel::Normal => style,
+                                UsageLevel::Warning => fg(theme.colors.warning),
+                                UsageLevel::Critical => fg(theme.colors.error),
+                            };
+                            let pad = row_width.saturating_sub(used + bar.chars().count());
+                            spans.push(Span::raw(" ".repeat(pad)));
+                            spans.push(Span::styled(bar, bar_style));
+                        }
                     }
+                    ListItem::new(Line::from(spans))
                 }
-
-                ListItem::new(Line::from(spans))
             })
             .collect();
-
-        let title = self.section_title();
 
         let (border_style, background) = if focused {
             (fg(theme.border_focus()), theme.sidebar.background)
@@ -446,11 +470,10 @@ impl Sidebar {
         } else {
             fg(theme.selection.foreground).bg(color(theme.selection.background))
         };
-        let dim = fg(theme.foreground_inactive);
 
-        let status_text = match self.current_section {
-            SidebarSection::Places => format!(" {} lugares ", self.places.len()),
-            SidebarSection::Devices => match self.volumes.get(self.selected_index) {
+        // Free space of the selected drive or cloud
+        let status_text = match rows.get(self.selected_index) {
+            Some(Row::Entry(section, i)) => match self.volume(*section, *i) {
                 Some(Volume {
                     total_space: Some(total),
                     available_space: Some(free),
@@ -462,19 +485,14 @@ impl Sidebar {
                     format_bytes(*total),
                     fs_type.as_deref().unwrap_or("?")
                 ),
-                _ => format!(" {} unidades ", self.devices.len()),
+                _ => String::new(),
             },
-            SidebarSection::Favorites => format!(" {} favoritos ", self.favorites.len()),
+            _ => String::new(),
         };
 
         let list = List::new(items)
             .block(
                 Block::default()
-                    .title(Line::from(vec![
-                        Span::styled(" ‹", dim),
-                        Span::raw(title),
-                        Span::styled("› ", dim),
-                    ]))
                     .title_bottom(Line::from(Span::styled(status_text, dim)))
                     .style(Style::default().bg(color(background)))
                     .borders(Borders::ALL)
@@ -505,6 +523,7 @@ pub struct SidebarEntry {
 pub enum SidebarEntryType {
     Place,
     Device,
+    Cloud,
     Favorite,
 }
 
@@ -518,35 +537,73 @@ impl Default for Sidebar {
 mod tests {
     use super::*;
 
-    #[test]
-    fn click_selects_entries_and_title_switches_sections() {
-        let mut sidebar = Sidebar::new();
-        sidebar.places = ["uno", "dos", "tres"]
-            .iter()
-            .map(|n| SidebarEntry {
-                name: n.to_string(),
-                path: PathBuf::from(format!("/{}", n)),
-                icon: "",
-                entry_type: SidebarEntryType::Place,
-            })
-            .collect();
-        let area = Rect::new(0, 1, 20, 10);
-        // Border rows and rows past the entries
-        assert_eq!(sidebar.entry_at(area, 1), None);
-        assert_eq!(sidebar.entry_at(area, 2), Some(0));
-        assert_eq!(sidebar.entry_at(area, 5), None);
-        assert_eq!(sidebar.click(area, 5, 4), Some(PathBuf::from("/tres")));
-        assert_eq!(sidebar.selected_index, 2);
-        sidebar.move_selection(-5);
-        assert_eq!(sidebar.selected_index, 0);
-        sidebar.move_selection(5);
-        assert_eq!(sidebar.selected_index, 2);
+    fn entry(name: &str, entry_type: SidebarEntryType) -> SidebarEntry {
+        SidebarEntry {
+            name: name.to_string(),
+            path: PathBuf::from(format!("/{name}")),
+            icon: "",
+            entry_type,
+        }
+    }
 
-        // Title: right half → next section, left half → previous
-        assert_eq!(sidebar.click(area, 12, 1), None);
-        assert_eq!(sidebar.current_section, SidebarSection::Devices);
-        assert_eq!(sidebar.selected_index, 0);
-        sidebar.click(area, 2, 1);
-        assert_eq!(sidebar.current_section, SidebarSection::Places);
+    /// Lugares (2), Nubes (1), sin unidades ni favoritos
+    fn sidebar() -> Sidebar {
+        let mut sidebar = Sidebar::new();
+        sidebar.places = vec![
+            entry("uno", SidebarEntryType::Place),
+            entry("dos", SidebarEntryType::Place),
+        ];
+        sidebar.devices.clear();
+        sidebar.device_volumes.clear();
+        sidebar.clouds = vec![entry("OneDrive", SidebarEntryType::Cloud)];
+        sidebar.cloud_volumes = vec![Volume::default()];
+        sidebar.favorites.clear();
+        let first = sidebar.first_entry_row();
+        sidebar.select_row(first);
+        sidebar
+    }
+
+    #[test]
+    fn sections_are_stacked_and_empty_ones_hidden() {
+        let sidebar = sidebar();
+        assert_eq!(
+            sidebar.rows(),
+            [
+                Row::Header(SidebarSection::Places),
+                Row::Entry(SidebarSection::Places, 0),
+                Row::Entry(SidebarSection::Places, 1),
+                Row::Header(SidebarSection::Clouds),
+                Row::Entry(SidebarSection::Clouds, 0),
+            ]
+        );
+        assert_eq!(sidebar.selected_entry().unwrap().name, "uno");
+    }
+
+    #[test]
+    fn selection_skips_headers_and_jumps_sections() {
+        let mut sidebar = sidebar();
+        sidebar.move_selection(2);
+        assert_eq!(sidebar.selected_entry().unwrap().name, "OneDrive");
+        sidebar.move_selection(5);
+        assert_eq!(sidebar.selected_entry().unwrap().name, "OneDrive");
+        sidebar.move_selection(-1);
+        assert_eq!(sidebar.selected_entry().unwrap().name, "dos");
+        sidebar.jump_section(true);
+        assert_eq!(sidebar.selected_entry().unwrap().name, "OneDrive");
+        sidebar.jump_section(false);
+        assert_eq!(sidebar.selected_entry().unwrap().name, "uno");
+    }
+
+    #[test]
+    fn click_selects_entries_but_not_headers() {
+        let mut sidebar = sidebar();
+        let area = Rect::new(0, 1, 20, 10);
+        // Border, header «Lugares», entries at rows 3 and 4
+        assert_eq!(sidebar.entry_at(area, 1), None);
+        assert_eq!(sidebar.entry_at(area, 2), None);
+        assert_eq!(sidebar.click(area, 5, 4), Some(PathBuf::from("/dos")));
+        assert_eq!(sidebar.click(area, 5, 5), None);
+        assert_eq!(sidebar.click(area, 5, 6), Some(PathBuf::from("/OneDrive")));
+        assert_eq!(sidebar.click(area, 5, 9), None);
     }
 }

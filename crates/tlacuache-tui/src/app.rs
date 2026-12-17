@@ -3123,7 +3123,8 @@ mod tests {
         press(&mut app, KeyCode::Char('l'), KeyModifiers::CONTROL);
         draw(&mut app);
         let first = app.sidebar.selected_entry().unwrap().path.clone();
-        click(&mut app, 5, 2);
+        // Row 2 is the «Lugares» header; the first place is right below
+        click(&mut app, 5, 3);
         assert_eq!(app.focus, FocusArea::Sidebar);
         // The path bar edit was abandoned
         assert!(app.active_panel().active_tab().path_input.is_none());

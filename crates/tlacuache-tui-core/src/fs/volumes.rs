@@ -46,6 +46,19 @@ impl Volume {
         }
     }
 
+    /// A cloud or network mount (OneDrive with onedriver, rclone, sshfs,
+    /// NFS, SMB…), shown under «Nubes» instead of «Unidades». `fuseblk` is a
+    /// local disk (NTFS with ntfs-3g)
+    pub fn is_cloud(&self) -> bool {
+        self.fs_type.as_deref().is_some_and(|t| {
+            t.starts_with("fuse.")
+                || matches!(
+                    t,
+                    "fuse" | "nfs" | "nfs4" | "cifs" | "smb3" | "smbfs" | "davfs" | "9p"
+                )
+        })
+    }
+
     pub fn usage_percent(&self) -> Option<f64> {
         let total = self.total_space?;
         let free = self.free_space?;
@@ -551,6 +564,27 @@ impl Default for Volume {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cloud_and_network_mounts_are_clouds() {
+        let with = |t: &str| Volume {
+            fs_type: Some(t.to_string()),
+            ..Default::default()
+        };
+        for t in [
+            "fuse.onedriver",
+            "fuse.rclone",
+            "fuse.sshfs",
+            "nfs4",
+            "cifs",
+        ] {
+            assert!(with(t).is_cloud(), "{t}");
+        }
+        for t in ["ext4", "btrfs", "vfat", "fuseblk"] {
+            assert!(!with(t).is_cloud(), "{t}");
+        }
+        assert!(!Volume::default().is_cloud());
+    }
 
     const MOUNTINFO: &str = "\
 22 1 0:21 / /proc rw,nosuid shared:5 - proc proc rw
