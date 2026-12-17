@@ -1,0 +1,56 @@
+# Claro — base gris muy clara, texto oscuro y acentos en azul medio.
+name = "claro"
+label = "Claro"
+
+background = "#F5F6F8"
+foreground = "#2E3440"
+foreground_inactive = "#6B7385"
+accent = "#2E6DB4"
+accent_inactive = "#7A9CC6"
+
+[colors]
+success = "#2E7D32"
+warning = "#B35900"
+error = "#C62828"
+
+[selection]
+background = "#D5DCE6"
+foreground = "#1F2430"
+
+[focus]
+background = "#E1E7F0"
+foreground = "#1F2430"
+
+[header]
+background = "#E1E5EB"
+foreground = "#2E3440"
+
+[sidebar]
+background = "#ECEEF2"
+foreground = "#2E3440"
+background_inactive = "#F5F6F8"
+foreground_inactive = "#6B7385"
+
+[status_bar]
+background = "#F5F6F8"
+foreground = "#2E3440"
+
+[dialog]
+background = "#FFFFFF"
+foreground = "#2E3440"
+border = { color = "#2E6DB4" }
+
+[files]
+directory = "#2B5797"
+symlink = "#0E7C7B"
+marked = "${colors.warning}"
+
+[age]
+now = "#2E7D32"
+minute = "#7A6A00"
+hour = "#B35900"
+day = "#C62828"
+week = "#8E3B9E"
+month = "#2B5797"
+year = "#0E7C7B"
+old = "#6B7385"

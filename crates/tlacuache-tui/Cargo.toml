@@ -1,0 +1,43 @@
+[package]
+name = "tlacuache-tui"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+tlacuache-tui-core = { path = "../tlacuache-tui-core" }
+anyhow = { workspace = true }
+serde = { workspace = true }
+toml = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+tokio = { workspace = true }
+async-channel = { workspace = true }
+glib = { workspace = true }
+gio = { workspace = true }
+ratatui = { workspace = true }
+crossterm = { workspace = true }
+syntect = { workspace = true }
+walkdir = { workspace = true }
+ignore = { workspace = true }
+tempfile = { workspace = true }
+uuid = { workspace = true }
+time = { workspace = true }
+dirs = { workspace = true }
+clap = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+sha2 = { workspace = true }
+flate2 = { workspace = true }
+tar = { workspace = true }
+zip = { workspace = true }
+nix = { workspace = true }
+vte = { workspace = true }
+portable-pty = { workspace = true }
+signal-hook = { workspace = true }
+signal-hook-tokio = { workspace = true }
+mime_guess = "2.0"
+pulldown-cmark = "0.13"
+regex = "1.0"
+image = { version = "0.25", features = ["png", "jpeg"] }
+vt100 = "0.16.2"
