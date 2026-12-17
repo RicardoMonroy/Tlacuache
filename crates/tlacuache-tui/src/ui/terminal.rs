@@ -809,7 +809,8 @@ mod tests {
                 .screen()
                 .contents()
                 .lines()
-                .any(|line| line == "hola")
+                // dash may print its prompt before the output ("$ hola")
+                .any(|line| line.ends_with("hola") && !line.contains("echo"))
         });
         terminal.write(b"printf 'cwd:%s\\n' \"$PWD\"\n").unwrap();
         let expected = format!("cwd:{}", dir.path().display());
@@ -978,7 +979,9 @@ mod tests {
                 .screen()
                 .contents()
                 .lines()
-                .any(|l| l == "ready")
+                // dash (Debian's /bin/sh) prints its prompt after echoing the
+                // typed-ahead command, so the output reads "# ready"
+                .any(|l| l.ends_with("ready"))
         });
         {
             let mut parser = terminal.parser.lock().unwrap();
