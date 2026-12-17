@@ -269,10 +269,6 @@ levelbar.tl-usage.critical block.filled { background-color: var(--tl-error); }
   border-color: var(--tl-error);
 }
 
-/* Franja central de acciones entre paneles. */
-.tl-pane-actions { padding: 0 2px; }
-.tl-pane-actions button { padding: 6px 4px; }
-
 /* ---------- Edad relativa ---------- */
 .tl-age {
   border-radius: 4px;

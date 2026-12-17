@@ -22,7 +22,6 @@ use crate::fs::ops_runner::{Conflict, ConflictDecision, OpsManager, Resolver};
 use crate::strings;
 use crate::ui::ops_indicator::OpsIndicator;
 use crate::ui::pane::Pane;
-use crate::ui::pane_actions::PaneActions;
 use crate::ui::sidebar::Sidebar;
 
 /// Ancho mínimo de la barra lateral (px); el inicial viene de la sesión.
@@ -61,7 +60,6 @@ mod imp {
         pub show_sidebar: Cell<bool>,
         /// Franja central + panel derecho (se ocultan juntos con F3).
         pub right_side: gtk::Box,
-        pub pane_actions: PaneActions,
         pub config: OnceCell<Rc<Config>>,
         /// Botón de doble panel (su ícono refleja el modo).
         pub dual_button: OnceCell<gtk::ToggleButton>,
@@ -443,11 +441,7 @@ impl TlacuacheWindow {
         let paned = &imp.paned;
         paned.set_orientation(gtk::Orientation::Horizontal);
         paned.set_start_child(Some(&panes[0]));
-        imp.right_side.append(&imp.pane_actions);
-        imp.right_side
-            .append(&gtk::Separator::new(gtk::Orientation::Vertical));
         imp.right_side.append(&panes[1]);
-        self.make_strip_resize_panes();
         panes[1].set_hexpand(true);
         paned.set_end_child(Some(&imp.right_side));
         paned.set_shrink_start_child(false);
@@ -791,56 +785,12 @@ impl TlacuacheWindow {
                 pane.set_active(i == index);
             }
         }
-        self.imp().pane_actions.set_left_active(index == 0);
         self.update_active_style();
         self.update_transfer_actions();
     }
 
-    /// Arrastrar en la franja central mueve el divisor entre paneles. Se
-    /// calcula con la posición del puntero en el `Paned` (no con el
-    /// desplazamiento del gesto) porque la franja se mueve al arrastrar.
-    fn make_strip_resize_panes(&self) {
-        let imp = self.imp();
-        // (x del puntero dentro de la franja, distancia divisor→franja).
-        let grab = Rc::new(Cell::new((0.0_f64, 0.0_f64)));
-        let drag = gtk::GestureDrag::new();
-        drag.connect_drag_begin(glib::clone!(
-            #[weak(rename_to = window)]
-            self,
-            #[strong]
-            grab,
-            move |_, x, _| {
-                let imp = window.imp();
-                let strip_x = imp
-                    .pane_actions
-                    .compute_point(&imp.paned, &gtk::graphene::Point::new(0.0, 0.0))
-                    .map_or(0.0, |p| f64::from(p.x()));
-                grab.set((x, strip_x - f64::from(imp.paned.position())));
-            }
-        ));
-        drag.connect_drag_update(glib::clone!(
-            #[weak(rename_to = window)]
-            self,
-            move |gesture, dx, _| {
-                let imp = window.imp();
-                let Some((start_x, start_y)) = gesture.start_point() else {
-                    return;
-                };
-                let pointer = gtk::graphene::Point::new((start_x + dx) as f32, start_y as f32);
-                let Some(in_paned) = imp.pane_actions.compute_point(&imp.paned, &pointer) else {
-                    return;
-                };
-                let (grab_x, handle) = grab.get();
-                // Píxeles enteros para la posición del divisor.
-                let position = (f64::from(in_paned.x()) - grab_x - handle).round() as i32;
-                imp.paned.set_position(position.max(0));
-            }
-        ));
-        imp.pane_actions.add_controller(drag);
-    }
-
-    /// Habilita las acciones sobre la selección: F5/F6 y la franja central
-    /// solo en modo dual; papelera y borrar siempre que haya selección.
+    /// Habilita las acciones sobre la selección: F5/F6 (y su entrada del
+    /// menú contextual) solo en modo dual; papelera y borrar siempre que haya selección.
     fn update_transfer_actions(&self) {
         let has_selection = self
             .pane(self.imp().active.get())

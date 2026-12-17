@@ -685,6 +685,17 @@ fn items_menu(infos: &[SelectedInfo]) -> gio::Menu {
     );
     menu.append_section(None, &open);
 
+    // Hacia el otro panel (F5/F6); deshabilitadas con un solo panel.
+    let transfer = gio::Menu::new();
+    for (label, action, accel) in [
+        (strings::COPY_TO_OTHER, "panes.copy-to-other", "F5"),
+        (strings::MOVE_TO_OTHER, "panes.move-to-other", "F6"),
+    ] {
+        let item = gio::MenuItem::new(Some(label), Some(action));
+        item.set_attribute_value("accel", Some(&accel.to_variant()));
+        transfer.append_item(&item);
+    }
+    menu.append_section(None, &transfer);
     menu.append_section(
         None,
         &section(&[
