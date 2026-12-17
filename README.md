@@ -8,7 +8,8 @@
 <p align="center">
   Gestor de archivos para Linux con columnas Miller, doble panel, vista previa
   y <b>una terminal real integrada en cada panel</b>, sincronizada con la carpeta actual.
-  <br>Escrito en Rust con GTK4, libadwaita y VTE.
+  <br>Dos interfaces en un solo proyecto: <b>gráfica</b> (Rust, GTK4, libadwaita y VTE)
+  y <b>para la terminal</b> (Rust, ratatui).
 </p>
 
 <p align="center">
@@ -28,6 +29,15 @@
 - **Búsqueda** (Ctrl+F) en todas las subcarpetas: por nombre con comodines, por contenido y con filtros de tipo, tamaño y fecha.
 - **Carpetas siempre al día**: las descargas en curso aparecen solas y su tamaño crece; las carpetas de red o en la nube (OneDrive, sshfs…) se revisan mientras las ves. Ctrl+R recarga sin perder la selección.
 - **Abrir con** cualquier aplicación, también carpetas (por ejemplo, en VS Code).
+- **Copiar o mover al otro panel** con F5/F6 o desde el menú contextual, y arrastrando entre paneles o hacia otras aplicaciones.
+
+## Tlacuache en la terminal
+
+`tlacuache-tui` lleva la misma idea a la terminal, para trabajar por SSH o sin escritorio: doble panel con pestañas, columnas Miller, detalles e íconos, vista previa con resaltado de sintaxis, **terminal por panel** sincronizada con la carpeta (bash, zsh y fish), operaciones con cola, conflictos y deshacer, renombrado masivo, búsqueda recursiva, ratón y una barra lateral con **Lugares, Unidades, Nubes y Favoritos**. Los íconos usan una [Nerd Font](https://www.nerdfonts.com).
+
+![Tlacuache en la terminal](docs/screenshots/tui.png)
+
+F1 muestra todos los atajos dentro de la app. Su documentación está en [`docs/tui/`](docs/tui/).
 - **Favoritos agrupados**, unidades con su uso de disco y arrastrar y soltar entre paneles.
 - **Cinco temas** que cambian en vivo, y temas propios en TOML.
 
@@ -50,7 +60,8 @@ Requiere GTK ≥ 4.18, libadwaita ≥ 1.7, VTE ≥ 0.80, GtkSourceView ≥ 5.16 
 ```bash
 sudo pacman -S --needed rustup base-devel pkgconf gtk4 libadwaita vte4 gtksourceview5 ttf-jetbrains-mono
 rustup default stable
-cargo run -p tlacuache
+cargo run -p tlacuache          # interfaz gráfica
+cargo run -p tlacuache-tui      # interfaz de terminal
 ```
 
 **Debian 13, Ubuntu 26.04 y Fedora 43/44:** descarga el `.deb` o el `.rpm` de la [última versión](https://github.com/RicardoMonroy/Tlacuache/releases/latest) e instálalo con tu gestor de paquetes, que resuelve las dependencias:
@@ -71,26 +82,85 @@ Ver [`packaging/aur/README.md`](packaging/aur/README.md).
 Para instalar solo para tu usuario, sin paquete, en `~/.local`:
 
 ```bash
-scripts/install-local.sh
+scripts/install-local.sh        # interfaz gráfica
+scripts/install-local-tui.sh    # interfaz de terminal (--desktop añade su lanzador)
 ```
 
-## Atajos principales
+Por ahora los paquetes instalan solo la interfaz gráfica; incluir también la de terminal es la tarea 11.2 del [roadmap](docs/ROADMAP.md).
+
+## Atajos de teclado
+
+Los atajos se cambian en la sección `[keys]` de la configuración. Escribir letras directamente filtra la carpeta (Esc limpia el filtro); mientras el filtro tiene texto, Backspace y Espacio lo editan.
+
+### Interfaz gráfica
 
 | Acción | Atajo |
 |---|---|
-| Un panel / dos paneles | F3 |
-| Terminal del panel | F4 |
-| Vista previa | Espacio |
-| Cambiar de panel | Tab |
-| Copiar / mover al otro panel | F5 / F6 |
-| Renombrar | F2 |
-| Buscar | Ctrl+F |
-| Recargar la carpeta | Ctrl+R |
+| Abrir o entrar | Enter, doble clic |
+| Subir de nivel | Backspace, Alt+↑ |
+| Atrás / adelante | Alt+← / Alt+→ |
 | Ir a una ruta | Ctrl+L |
+| Recargar la carpeta (conserva la selección) | Ctrl+R |
+| Buscar desde la carpeta actual (nombre, contenido y filtros) | Ctrl+F; Esc detiene |
+| Vista columnas / detalles / íconos | Ctrl+1 / Ctrl+2 / Ctrl+3 |
+| Mostrar ocultos | Ctrl+H |
+| Nueva pestaña / cerrar | Ctrl+T / Ctrl+W |
+| Pestaña siguiente / anterior | Ctrl+Tab, Ctrl+AvPág / Ctrl+RePág |
+| Uno o dos paneles | F3 |
+| Cambiar de panel | Tab |
+| Terminal del panel | F4 |
+| Salir de la terminal sin cerrarla | Ctrl+Shift+Tab |
+| Vista previa | Espacio |
 | Barra lateral | F9 |
+| Menú principal | F10 |
 | Preferencias | Ctrl+, |
+| Copiar / mover al otro panel | F5 / F6 |
+| Copiar / cortar / pegar archivos | Ctrl+C / Ctrl+X / Ctrl+V |
+| Renombrar (con varios: renombrado masivo) | F2 |
+| Nueva carpeta | F7, Ctrl+Shift+N |
+| Nuevo archivo vacío | Ctrl+Alt+N |
+| Mandar a la papelera | Supr |
+| Borrar permanentemente (con confirmación) | Shift+Supr |
+| Deshacer la última operación | Ctrl+Z |
+| Añadir a favoritos | Ctrl+D |
+| Abrir una terminal externa aquí | Ctrl+Alt+T |
 
-Lista completa en [`docs/UI_SPEC.md`](docs/UI_SPEC.md).
+Comprimir, extraer, «Abrir con», copiar la ruta y propiedades están en el menú contextual (clic derecho).
+
+### Interfaz de terminal
+
+| Acción | Atajo |
+|---|---|
+| Ayuda con todos los atajos | F1 |
+| Abrir o entrar | Enter, doble clic |
+| Subir de nivel | Backspace, Alt+↑ |
+| Atrás / adelante | Alt+← / Alt+→ |
+| Ir a una ruta | Ctrl+L, Alt+P |
+| Recargar la carpeta | Ctrl+R |
+| Buscar desde la carpeta actual | Ctrl+F |
+| Vista columnas / detalles / íconos | Ctrl+1 / Ctrl+2 / Ctrl+3 (o Alt+1/2/3) |
+| Mostrar ocultos | Ctrl+H, Alt+. |
+| Nueva pestaña / cerrar | Ctrl+T / Ctrl+W |
+| Pestaña siguiente / anterior | Ctrl+AvPág / Ctrl+RePág |
+| Uno o dos paneles | F3 |
+| Cambiar de panel | Tab |
+| Ir al panel izquierdo / derecho / barra lateral | Alt+L / Alt+R / Alt+D |
+| Terminal del panel | F4 |
+| Salir de la terminal sin cerrarla | Ctrl+Shift+Tab |
+| Vista previa | Espacio |
+| Barra lateral / más angosta / más ancha | F9 / Alt+Shift+← / Alt+Shift+→ |
+| Marcar y bajar / marcar y subir | Ins, Shift+↓ / Shift+↑ |
+| Marcar todo / invertir marcas | Ctrl+A / Ctrl+I, Alt+I |
+| Copiar / mover al otro panel | F5 / F6 |
+| Copiar / cortar / pegar archivos | Ctrl+C / Ctrl+X / Ctrl+V |
+| Renombrar | F2 |
+| Nueva carpeta / nuevo archivo vacío | F7 / Ctrl+Alt+N |
+| Mandar a la papelera / borrar permanentemente | Supr / Shift+Supr |
+| Deshacer la última operación | Ctrl+Z |
+| Abrir una terminal externa aquí | Ctrl+Alt+T |
+| Salir | Ctrl+Q |
+
+En la barra lateral de la terminal, ↑/↓ recorren los lugares, ←/→ saltan entre secciones y Enter abre.
 
 ## Configuración
 
@@ -115,6 +185,7 @@ position = "bottom"      # bottom | right
 - [`docs/ROADMAP.md`](docs/ROADMAP.md): hitos y estado.
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) y [`docs/DECISIONS.md`](docs/DECISIONS.md): cómo está hecho y por qué.
 - [`docs/BRAND.md`](docs/BRAND.md): logo, paleta e íconos.
+- [`docs/tui/`](docs/tui/): especificación, arquitectura y decisiones de la interfaz de terminal.
 
 ## Contribuir
 
