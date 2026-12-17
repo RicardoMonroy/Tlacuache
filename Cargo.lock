@@ -2887,6 +2887,7 @@ dependencies = [
 name = "tlacuache-core"
 version = "0.2.0"
 dependencies = [
+ "libc",
  "pulldown-cmark",
  "regex",
  "serde",
