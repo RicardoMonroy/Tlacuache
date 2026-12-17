@@ -2,6 +2,13 @@
 
 Gestor de archivos para Linux (prioridad Arch Linux) inspirado en OneCommander: barra lateral de navegación, área central con uno o dos paneles, columnas Miller, vista previa por panel y **terminal integrada por panel**.
 
+El repositorio tiene dos interfaces (ADR-018) que se instalan juntas:
+
+- **GUI** (`crates/tlacuache`, binario `tlacuache`): GTK4 + libadwaita.
+- **TUI** (`crates/tlacuache-tui` y `crates/tlacuache-tui-core`, binario `tlacuache-tui`): ratatui + crossterm, para la terminal. Sus documentos están en `docs/tui/`. `tlacuache-tui-core` se va reemplazando por `tlacuache-core` (ver `docs/ROADMAP.md`, Hito 11).
+
+Las versiones de Mac y Android viven en sus propios repositorios y usan `tlacuache-core` desde este, fijado a una etiqueta.
+
 
 ## Documentos del proyecto (léelos antes de cambiar algo relacionado)
 
@@ -15,6 +22,7 @@ Gestor de archivos para Linux (prioridad Arch Linux) inspirado en OneCommander: 
 | `docs/SETUP_ARCH.md` | Dependencias del sistema y cómo compilar en Arch |
 | `docs/BRAND.md` | Logo, paleta de marca, íconos, voz |
 | `docs/THEMES.md` | Esquema de temas, tokens CSS, validación de contraste. Léelo antes de tocar cualquier estilo |
+| `docs/tui/` | Especificación, arquitectura, ADRs y tareas propias de la TUI. Léelos antes de cambiar `crates/tlacuache-tui*` |
 
 ## Stack (no cambiar sin un ADR nuevo)
 
@@ -25,6 +33,7 @@ Gestor de archivos para Linux (prioridad Arch Linux) inspirado en OneCommander: 
 - `poppler-rs` para vista previa de PDF (hito posterior)
 - Reproducción de video/audio con `gtk::Video` (backend GStreamer de GTK4)
 - Configuración en TOML (`serde` + `toml`), en `~/.config/tlacuache/`
+- TUI: `ratatui` + `crossterm`, terminal integrada con `portable-pty` y el parser `vte` (crate `vte` 0.12, distinto del widget `vte4` de la GUI)
 - Sin Electron, sin webview, sin Tauri. Solo Linux: **no** añadir código condicional para Windows/macOS
 
 Antes de fijar versiones en `Cargo.toml`, consulta la versión estable vigente de cada crate y verifica que las versiones de `gtk4`, `libadwaita`, `vte4` y `sourceview5` sean compatibles entre sí (comparten `glib`/`gio`). No inventes versiones.
@@ -33,13 +42,15 @@ Antes de fijar versiones en `Cargo.toml`, consulta la versión estable vigente d
 
 ```bash
 cargo build                     # compilar
-cargo run -p tlacuache         # ejecutar la app
+cargo run -p tlacuache         # ejecutar la GUI
+cargo run -p tlacuache-tui     # ejecutar la TUI
 cargo test --workspace          # pruebas (la lógica vive en tlacuache-core)
 cargo fmt --all                 # formato
 cargo clippy --workspace --all-targets -- -D warnings
 scripts/check.sh                # fmt --check + clippy + tests (--fix aplica fmt)
 python scripts/check-theme-contrast.py crates/tlacuache-core/themes   # contraste de los temas
 scripts/install-local.sh        # instala binario, .desktop e ícono en ~/.local
+scripts/install-local-tui.sh    # instala la TUI en ~/.local
 ```
 
 Definición de "terminado" para cualquier tarea: compila, `cargo fmt` limpio, `clippy` sin warnings, pruebas en verde y criterio de aceptación de la tarea en `ROADMAP.md` cumplido. Marca la casilla `[x]` en el roadmap al terminar.
@@ -55,6 +66,7 @@ Definición de "terminado" para cualquier tarea: compila, `cargo fmt` limpio, `c
 7. Nombres de código en inglés; textos de UI en español a través de una capa de strings (preparado para i18n con `gettext` más adelante).
 8. Commits pequeños, uno por tarea del roadmap, mensaje en imperativo: `feat(pane): add miller columns view`.
 9. Ningún color, radio ni fuente escrito en Rust o CSS: todo sale del tema activo (`docs/THEMES.md`). Los íconos nuevos siguen `docs/BRAND.md` §5.
+10. TUI: el crate `tlacuache-tui` solo conecta y dibuja; la lógica va en el core con pruebas. Los atajos se definen en el keymap y se despachan en `App::run_action`; **nunca** asignes una letra sin Ctrl/Alt como atajo por defecto (escribir letras activa el filtro rápido), y toda acción nueva lleva nombre snake_case para `[keys]`, descripción en español y grupo para la ayuda F1. Nunca escribas texto de archivos en la terminal sin sanear (`preview::text::sanitize_line`).
 
 ## Flujo de trabajo esperado
 

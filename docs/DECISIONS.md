@@ -110,3 +110,20 @@ Formato: contexto → decisión → consecuencias. Añadir nuevas al final con n
   - Cada resincronización lee la carpeta entera: con carpetas enormes que cambian sin parar, el costo es una lectura cada 300 ms.
   - Revisión periódica (R.4): las carpetas sin monitor, remotas o FUSE se resincronizan cada 3 a 30 s, según lo que tardó la última lectura, y solo mientras su lista está en pantalla (mapeada). Se incluye FUSE porque gio lo informa como `fuse` sin marcarlo remoto (onedriver, rclone) y sus cambios suelen venir de otro equipo; `fuseblk` (discos NTFS) no se revisa.
 
+## ADR-018 — GUI y TUI en el mismo repositorio; Mac y Android aparte
+- **Contexto**: Tlacuache tiene cuatro versiones: la GUI (GTK, este repositorio), una TUI para la terminal (`TlacuacheTUI`, ratatui), Android y Mac. La TUI duplicaba en `tlacuache-tui-core` casi toda la lógica que ya existe y está probada en `tlacuache-core`: orden, filtro, historial, configuración, keymap, escapado de shell, temas, tipos de archivo y cola de operaciones. Además, no tenía repositorio remoto ni licencia.
+- **Decisión** (2026-12-17):
+  - **Historial**: la TUI se fusiona aquí conservando su historial (`git merge --allow-unrelated-histories`).
+  - **Ubicación**: sus crates van en `crates/tlacuache-tui*` y sus documentos en `docs/tui/`.
+  - **Workspace**: comparten las versiones de las dependencias; el parser de terminal de la TUI conserva el crate `vte` 0.12 con su propio nombre.
+  - **Configuración** compartida en `~/.config/tlacuache/`.
+  - **Flujo de trabajo**: una sola guía, `CLAUDE.md`, que reemplaza el `AGENTS.md` de la TUI.
+  - **Reemplazo gradual**: `tlacuache-tui-core` se reemplaza por `tlacuache-core` módulo a módulo.
+  - **Mac y Android** siguen en sus repositorios, porque tienen otras herramientas (Xcode, Gradle), otros lenguajes de interfaz, y la de Mac será de pago. Consumen `tlacuache-core` desde este repositorio fijado a una etiqueta.
+- **Consecuencias**:
+  - Un solo paquete (`.deb`, `.rpm`, PKGBUILD) instala `tlacuache` y `tlacuache-tui`.
+  - Una sola CI y un solo release.
+  - Cada corrección de la lógica compartida llega a ambas interfaces.
+  - La TUI queda bajo GPL-3.0-or-later.
+  - Mientras dure el reemplazo, las dos crates de core conviven y la compilación es más pesada (la TUI trae tokio, ratatui, syntect…).
+

@@ -114,6 +114,14 @@ Pedido el 2026-11-28 al usar la app a diario. Orden acordado: 10.1 → 10.2 → 
 - [x] **10.4 Descomprimir**: «Extraer aquí» y «Extraer en una carpeta» para archivos comprimidos, en la cola de operaciones y con deshacer. CA: extraer cada formato de la 10.3 sin pisar archivos existentes.
 - [x] **10.5 Búsqueda avanzada**: además del nombre (con comodines), buscar dentro del contenido de los archivos y filtrar por tipo, tamaño y fecha de modificación, en segundo plano y cancelable. CA: encontrar archivos por una frase de su contenido en `~/Projects` sin trabar la app, y combinar un filtro de tipo con uno de fecha.
 
+## Hito 11 — GUI y TUI en un solo proyecto
+Acordado el 2026-12-17 (ADR-018): la TUI (`TlacuacheTUI`) se fusiona aquí y se instala junto con la GUI; Mac y Android siguen aparte. Orden: 11.1 → 11.2 → 11.3 → 11.4.
+
+- [ ] **11.1 Fusionar la TUI**: traerla con su historial (`crates/tlacuache-tui*`, `docs/tui/`), compilarla en el workspace con las versiones compartidas, `check.sh` en verde para las cuatro crates y una sola guía (`CLAUDE.md`). CA: `cargo run -p tlacuache-tui` abre la TUI igual que antes y la CI pasa en las cuatro distribuciones.
+- [ ] **11.2 Instalar ambas**: `scripts/install-local.sh`, el `.deb`, el `.rpm` y los PKGBUILD instalan `tlacuache` y `tlacuache-tui` (con su `.desktop`, `Terminal=true`). CA: el workflow Release instala el paquete y encuentra los dos binarios.
+- [ ] **11.3 Un solo core**: reemplazar los módulos de `tlacuache-tui-core` que duplican `tlacuache-core` (orden, filtro, historial, escapado de shell, tipos de archivo, temas, keymap, cola de operaciones…), uno por tarea y con sus pruebas, hasta dejar en `tlacuache-tui-core` solo lo propio de la TUI. CA: el comportamiento de la TUI no cambia y las pruebas pasan en cada paso.
+- [ ] **11.4 Configuración compartida**: la TUI lee y escribe `~/.config/tlacuache/` (hoy usa `~/.config/tlacuache-tui/` y `~/.local/state/tlacuache-tui/`), migrando una sola vez la configuración vieja si existe, sin pisar la de la GUI. CA: un tema o favorito elegido en una interfaz aparece en la otra.
+
 ## Hito 9 — Empaquetado para otras distribuciones
 Acordado: primero paquetes nativos para las distribuciones recientes (casi sin costo), luego Flatpak para todas las demás. Versiones consultadas el 2026-10-05: Debian 13 trae GTK 4.18 / libadwaita 1.7 / VTE 0.80 / GtkSourceView 5.16; Ubuntu 26.04 LTS y Fedora 44, GTK 4.22 / libadwaita 1.9; Fedora 43, GTK 4.20 / libadwaita 1.8; Ubuntu 24.04 LTS (GTK 4.14) queda fuera de los paquetes nativos y se cubre con Flatpak. Piso real: GTK ≥ 4.16 y libadwaita ≥ 1.6 (variables CSS de los temas). Requiere el repositorio publicado en GitHub (9.2 en adelante).
 
