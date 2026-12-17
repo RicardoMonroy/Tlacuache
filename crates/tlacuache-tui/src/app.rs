@@ -2028,6 +2028,10 @@ mod tests {
             permissions: std::fs::metadata(&denied).unwrap().permissions(),
         };
         std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // As root (CI containers) permissions don't stop the cd: nothing to test
+        if std::fs::read_dir(&denied).is_ok() {
+            return;
+        }
         app.navigate_to(denied.clone()).unwrap();
         wait_for_app(&mut app, |app| {
             app.left_panel.pending_shell_cd.is_none()
