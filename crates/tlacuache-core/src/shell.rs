@@ -233,6 +233,25 @@ pub fn host_command(argv: &[String], dir: &str, env: &[String]) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// Shell para las pruebas en modo interactivo (`-i`), en una sesión
+    /// nueva sin terminal de control. Si no, al correr las pruebas desde una
+    /// terminal real (p. ej. `makepkg`), el shell toma esa terminal, escribe
+    /// su prompt en ella y el sistema detiene todo el proceso (SIGTTIN).
+    fn interactive(shell: &str) -> std::process::Command {
+        use std::os::unix::process::CommandExt;
+
+        let mut command = std::process::Command::new(shell);
+        // SAFETY: `setsid` es async-signal-safe y no toca memoria del padre;
+        // corre en el hijo entre fork y exec.
+        unsafe {
+            command.pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+        command
+    }
+
     const POSIX: ShellKind = ShellKind::Posix;
     const FISH: ShellKind = ShellKind::Fish;
 
@@ -380,7 +399,7 @@ mod tests {
     /// cada prompt y conserva el `PROMPT_COMMAND` del usuario.
     #[test]
     fn bash_integration_emits_osc7_and_keeps_user_hooks() {
-        use std::process::{Command, Stdio};
+        use std::process::Stdio;
 
         let Ok(home) = tempfile::tempdir() else {
             return;
@@ -396,7 +415,7 @@ mod tests {
         std::fs::create_dir(&target).unwrap();
 
         let script = format!("cd {}\nexit\n", quote(&target.to_string_lossy(), POSIX));
-        let child = Command::new("bash")
+        let child = interactive("bash")
             .args(["--rcfile", &rc.to_string_lossy(), "-i"])
             .env("HOME", home.path())
             .env("HOSTNAME", "equipo")
@@ -435,7 +454,7 @@ mod tests {
 
     #[test]
     fn zsh_integration_emits_osc7_and_loads_user_config() {
-        use std::process::{Command, Stdio};
+        use std::process::Stdio;
 
         let (Ok(home), Ok(ours)) = (tempfile::tempdir(), tempfile::tempdir()) else {
             return;
@@ -454,7 +473,7 @@ mod tests {
         std::fs::create_dir(&target).unwrap();
 
         let script = format!("cd {}\nexit\n", quote(&target.to_string_lossy(), POSIX));
-        let child = Command::new("zsh")
+        let child = interactive("zsh")
             .args(["-i"])
             .env("HOME", home.path())
             .env("HOST", "equipo")
@@ -501,9 +520,9 @@ mod tests {
         script: &str,
     ) -> Option<std::process::Output> {
         use std::io::Write;
-        use std::process::{Command, Stdio};
+        use std::process::Stdio;
 
-        let mut command = Command::new(shell);
+        let mut command = interactive(shell);
         command
             .args(args)
             .stdin(Stdio::piped())
