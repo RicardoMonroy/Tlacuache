@@ -1,2 +1,7 @@
 /target
 **/*.rs.bk
+# Restos de makepkg en packaging/aur/
+/packaging/aur/*/src/
+/packaging/aur/*/pkg/
+/packaging/aur/*/tlacuache-browser/
+/packaging/aur/*/*.pkg.tar.*
