@@ -25,7 +25,12 @@ impl Settings {
         let (keymap, mut warnings) = KeyMap::from_config(&config.keys);
         let (theme, theme_warning) = Theme::load(config.effective_theme());
         warnings.extend(theme_warning);
-        Self { config, keymap, theme, warnings }
+        Self {
+            config,
+            keymap,
+            theme,
+            warnings,
+        }
     }
 
     /// Load `path` (the default location if `None`); fails only if the
@@ -41,7 +46,9 @@ impl Settings {
 
 /// The user's theme file for `theme_name`, where `Theme::load` looks first
 fn user_theme_path(theme_name: &str) -> Option<PathBuf> {
-    Config::config_dir().ok().map(|dir| dir.join("themes").join(format!("{}.toml", theme_name)))
+    Config::config_dir()
+        .ok()
+        .map(|dir| dir.join("themes").join(format!("{}.toml", theme_name)))
 }
 
 /// Notices changes to `config.toml` and to the active user theme file
@@ -54,7 +61,11 @@ pub struct ConfigWatch {
 
 impl ConfigWatch {
     pub fn new(config_path: PathBuf, theme_name: &str) -> Self {
-        let mut watch = Self { config_path, seen: Vec::new(), last_check: Instant::now() };
+        let mut watch = Self {
+            config_path,
+            seen: Vec::new(),
+            last_check: Instant::now(),
+        };
         watch.reset(theme_name);
         watch
     }
@@ -114,7 +125,12 @@ mod tests {
 
         // Same size, later mtime: still a change
         let later = SystemTime::now() + Duration::from_secs(5);
-        std::fs::File::options().write(true).open(&path).unwrap().set_modified(later).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
         assert!(!watch.changed("nord"), "checked less than a second ago");
         watch.force_check();
         assert!(watch.changed("nord"));

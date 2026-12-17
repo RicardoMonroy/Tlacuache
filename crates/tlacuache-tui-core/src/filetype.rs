@@ -87,10 +87,8 @@ pub fn get_file_category(path: &Path) -> FileTypeCategory {
     use std::fs;
 
     // Check if it's a symlink first
-    if path.symlink_metadata().is_ok() {
-        if fs::read_link(path).is_ok() {
-            return FileTypeCategory::Symlink;
-        }
+    if path.symlink_metadata().is_ok() && fs::read_link(path).is_ok() {
+        return FileTypeCategory::Symlink;
     }
 
     // Check if it's a directory
@@ -115,12 +113,12 @@ pub fn categorize_mime(mime: &str, path: &Path) -> FileTypeCategory {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        if let Ok(metadata) = path.metadata() {
-            if metadata.mode() & 0o111 != 0 {
-                // Has execute permission
-                if mime.starts_with("application/") || mime.starts_with("text/") {
-                    return FileTypeCategory::Executable;
-                }
+        if let Ok(metadata) = path.metadata()
+            && metadata.mode() & 0o111 != 0
+        {
+            // Has execute permission
+            if mime.starts_with("application/") || mime.starts_with("text/") {
+                return FileTypeCategory::Executable;
             }
         }
     }
@@ -130,40 +128,40 @@ pub fn categorize_mime(mime: &str, path: &Path) -> FileTypeCategory {
         let ext = ext.to_lowercase();
         match ext.as_str() {
             // Archives
-            "zip" | "tar" | "gz" | "bz2" | "xz" | "7z" | "rar" | "tgz" | "tbz2" | "txz" |
-            "zst" | "lz4" | "lzma" | "cab" | "iso" | "dmg" | "pkg" | "deb" | "rpm" |
-            "apk" | "jar" | "war" | "ear" | "aar" | "apk" | "ipa" | "xpi" | "crx" => {
+            "zip" | "tar" | "gz" | "bz2" | "xz" | "7z" | "rar" | "tgz" | "tbz2" | "txz" | "zst"
+            | "lz4" | "lzma" | "cab" | "iso" | "dmg" | "pkg" | "deb" | "rpm" | "apk" | "jar"
+            | "war" | "ear" | "aar" | "ipa" | "xpi" | "crx" => {
                 return FileTypeCategory::Archive;
             }
             // Images
-            "jpg" | "jpeg" | "png" | "gif" | "bmp" | "tiff" | "tif" | "webp" | "svg" |
-            "ico" | "heic" | "heif" | "avif" | "raw" | "cr2" | "nef" | "arw" | "dng" => {
+            "jpg" | "jpeg" | "png" | "gif" | "bmp" | "tiff" | "tif" | "webp" | "svg" | "ico"
+            | "heic" | "heif" | "avif" | "raw" | "cr2" | "nef" | "arw" | "dng" => {
                 return FileTypeCategory::Image;
             }
             // Video
-            "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" | "m4v" | "mpg" | "mpeg" |
-            "3gp" | "ogv" | "ts" | "mts" | "m2ts" | "vob" => {
+            "mp4" | "mkv" | "avi" | "mov" | "wmv" | "flv" | "webm" | "m4v" | "mpg" | "mpeg"
+            | "3gp" | "ogv" | "ts" | "mts" | "m2ts" | "vob" => {
                 return FileTypeCategory::Video;
             }
             // Audio
-            "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "wma" | "opus" | "aiff" |
-            "alac" | "ape" | "mid" | "midi" => {
+            "mp3" | "flac" | "wav" | "ogg" | "m4a" | "aac" | "wma" | "opus" | "aiff" | "alac"
+            | "ape" | "mid" | "midi" => {
                 return FileTypeCategory::Audio;
             }
             // Text/Source code
-            "rs" | "py" | "js" | "ts" | "jsx" | "tsx" | "html" | "css" | "scss" | "sass" |
-            "json" | "yaml" | "yml" | "toml" | "xml" | "md" | "markdown" | "txt" | "log" |
-            "ini" | "cfg" | "conf" | "config" | "sh" | "bash" | "zsh" | "fish" | "ps1" |
-            "bat" | "cmd" | "lua" | "go" | "java" | "kt" | "swift" | "cpp" | "cc" | "cxx" |
-            "c" | "h" | "hpp" | "cs" | "rb" | "php" | "pl" | "pm" | "r" | "jl" | "nim" |
-            "zig" | "v" | "vh" | "sv" | "svh" | "asm" | "s" | "clj" | "cljs" | "edn" |
-            "ex" | "exs" | "erl" | "hrl" | "fs" | "fsx" | "fsi" | "ml" | "mli" | "re" | "rei" |
-            "hs" | "lhs" | "elm" | "purs" | "dart" | "sol" | "vyper" | "move" | "cairo" => {
+            "rs" | "py" | "js" | "jsx" | "tsx" | "html" | "css" | "scss" | "sass" | "json"
+            | "yaml" | "yml" | "toml" | "xml" | "md" | "markdown" | "txt" | "log" | "ini"
+            | "cfg" | "conf" | "config" | "sh" | "bash" | "zsh" | "fish" | "ps1" | "bat"
+            | "cmd" | "lua" | "go" | "java" | "kt" | "swift" | "cpp" | "cc" | "cxx" | "c" | "h"
+            | "hpp" | "cs" | "rb" | "php" | "pl" | "pm" | "r" | "jl" | "nim" | "zig" | "v"
+            | "vh" | "sv" | "svh" | "asm" | "s" | "clj" | "cljs" | "edn" | "ex" | "exs" | "erl"
+            | "hrl" | "fs" | "fsx" | "fsi" | "ml" | "mli" | "re" | "rei" | "hs" | "lhs" | "elm"
+            | "purs" | "dart" | "sol" | "vyper" | "move" | "cairo" => {
                 return FileTypeCategory::Text;
             }
             // Documents
-            "pdf" | "doc" | "docx" | "odt" | "rtf" | "tex" | "epub" | "mobi" | "azw" |
-            "ppt" | "pptx" | "odp" | "xls" | "xlsx" | "ods" | "csv" => {
+            "pdf" | "doc" | "docx" | "odt" | "rtf" | "tex" | "epub" | "mobi" | "azw" | "ppt"
+            | "pptx" | "odp" | "xls" | "xlsx" | "ods" | "csv" => {
                 return FileTypeCategory::Document;
             }
             // Fonts
@@ -175,8 +173,8 @@ pub fn categorize_mime(mime: &str, path: &Path) -> FileTypeCategory {
                 return FileTypeCategory::Database;
             }
             // System
-            "service" | "socket" | "timer" | "target" | "mount" | "automount" | "swap" |
-            "path" | "slice" | "scope" | "rules" | "modprobe" | "sysctl" | "udev" => {
+            "service" | "socket" | "timer" | "target" | "mount" | "automount" | "swap" | "path"
+            | "slice" | "scope" | "rules" | "modprobe" | "sysctl" | "udev" => {
                 return FileTypeCategory::System;
             }
             _ => {}
@@ -196,38 +194,37 @@ pub fn categorize_mime(mime: &str, path: &Path) -> FileTypeCategory {
         }
     } else if mime.starts_with("application/") {
         match mime.as_str() {
-            "application/x-executable" |
-            "application/x-sharedlib" |
-            "application/x-pie-executable" |
-            "application/x-mach-binary" => FileTypeCategory::Executable,
-            "application/zip" |
-            "application/x-tar" |
-            "application/gzip" |
-            "application/x-bzip2" |
-            "application/x-xz" |
-            "application/x-7z-compressed" |
-            "application/x-rar" |
-            "application/x-iso9660-image" |
-            "application/vnd.debian.binary-package" |
-            "application/x-rpm" |
-            "application/java-archive" |
-            "application/vnd.android.package-archive" => FileTypeCategory::Archive,
+            "application/x-executable"
+            | "application/x-sharedlib"
+            | "application/x-pie-executable"
+            | "application/x-mach-binary" => FileTypeCategory::Executable,
+            "application/zip"
+            | "application/x-tar"
+            | "application/gzip"
+            | "application/x-bzip2"
+            | "application/x-xz"
+            | "application/x-7z-compressed"
+            | "application/x-rar"
+            | "application/x-iso9660-image"
+            | "application/vnd.debian.binary-package"
+            | "application/x-rpm"
+            | "application/java-archive"
+            | "application/vnd.android.package-archive" => FileTypeCategory::Archive,
             "application/pdf" => FileTypeCategory::Document,
-            "application/msword" |
-            "application/vnd.openxmlformats-officedocument.wordprocessingml.document" |
-            "application/vnd.oasis.opendocument.text" => FileTypeCategory::Document,
-            "application/vnd.ms-powerpoint" |
-            "application/vnd.openxmlformats-officedocument.presentationml.presentation" |
-            "application/vnd.oasis.opendocument.presentation" => FileTypeCategory::Document,
-            "application/vnd.ms-excel" |
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" |
-            "application/vnd.oasis.opendocument.spreadsheet" => FileTypeCategory::Document,
-            "application/x-font-ttf" |
-            "application/x-font-otf" |
-            "application/font-woff" |
-            "application/font-woff2" => FileTypeCategory::Font,
-            "application/x-sqlite3" |
-            "application/vnd.sqlite3" => FileTypeCategory::Database,
+            "application/msword"
+            | "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+            | "application/vnd.oasis.opendocument.text" => FileTypeCategory::Document,
+            "application/vnd.ms-powerpoint"
+            | "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+            | "application/vnd.oasis.opendocument.presentation" => FileTypeCategory::Document,
+            "application/vnd.ms-excel"
+            | "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+            | "application/vnd.oasis.opendocument.spreadsheet" => FileTypeCategory::Document,
+            "application/x-font-ttf"
+            | "application/x-font-otf"
+            | "application/font-woff"
+            | "application/font-woff2" => FileTypeCategory::Font,
+            "application/x-sqlite3" | "application/vnd.sqlite3" => FileTypeCategory::Database,
             _ => FileTypeCategory::Other,
         }
     } else if mime.starts_with("image/") {
@@ -237,12 +234,7 @@ pub fn categorize_mime(mime: &str, path: &Path) -> FileTypeCategory {
     } else if mime.starts_with("audio/") {
         FileTypeCategory::Audio
     } else if mime.starts_with("text/") {
-        // Check if it's source code
-        if mime.contains("x-") || mime.contains("source") || mime.contains("script") {
-            FileTypeCategory::Text
-        } else {
-            FileTypeCategory::Text
-        }
+        FileTypeCategory::Text
     } else if mime.starts_with("font/") {
         FileTypeCategory::Font
     } else {
@@ -263,8 +255,13 @@ impl FileTypeInfo {
     pub fn from_path(path: &Path) -> Self {
         let category = get_file_category(path);
         let mime_type = get_mime_type(path);
-        let extension = path.extension().and_then(|e| e.to_str()).map(|s| s.to_string());
-        let description = mime_type.clone().unwrap_or_else(|| category.display_name().to_string());
+        let extension = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|s| s.to_string());
+        let description = mime_type
+            .clone()
+            .unwrap_or_else(|| category.display_name().to_string());
 
         Self {
             category,
@@ -278,7 +275,6 @@ impl FileTypeInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::PathBuf;
 
     #[test]
     fn test_file_category_directory() {
@@ -288,25 +284,70 @@ mod tests {
 
     #[test]
     fn test_file_category_by_extension() {
-        assert_eq!(get_file_category(Path::new("test.rs")), FileTypeCategory::Text);
-        assert_eq!(get_file_category(Path::new("image.png")), FileTypeCategory::Image);
-        assert_eq!(get_file_category(Path::new("video.mp4")), FileTypeCategory::Video);
-        assert_eq!(get_file_category(Path::new("audio.mp3")), FileTypeCategory::Audio);
-        assert_eq!(get_file_category(Path::new("archive.zip")), FileTypeCategory::Archive);
-        assert_eq!(get_file_category(Path::new("document.pdf")), FileTypeCategory::Document);
-        assert_eq!(get_file_category(Path::new("font.ttf")), FileTypeCategory::Font);
-        assert_eq!(get_file_category(Path::new("database.sqlite")), FileTypeCategory::Database);
+        assert_eq!(
+            get_file_category(Path::new("test.rs")),
+            FileTypeCategory::Text
+        );
+        assert_eq!(
+            get_file_category(Path::new("image.png")),
+            FileTypeCategory::Image
+        );
+        assert_eq!(
+            get_file_category(Path::new("video.mp4")),
+            FileTypeCategory::Video
+        );
+        assert_eq!(
+            get_file_category(Path::new("audio.mp3")),
+            FileTypeCategory::Audio
+        );
+        assert_eq!(
+            get_file_category(Path::new("archive.zip")),
+            FileTypeCategory::Archive
+        );
+        assert_eq!(
+            get_file_category(Path::new("document.pdf")),
+            FileTypeCategory::Document
+        );
+        assert_eq!(
+            get_file_category(Path::new("font.ttf")),
+            FileTypeCategory::Font
+        );
+        assert_eq!(
+            get_file_category(Path::new("database.sqlite")),
+            FileTypeCategory::Database
+        );
     }
 
     #[test]
     fn test_categorize_mime() {
-        assert_eq!(categorize_mime("image/png", Path::new("test.png")), FileTypeCategory::Image);
-        assert_eq!(categorize_mime("video/mp4", Path::new("test.mp4")), FileTypeCategory::Video);
-        assert_eq!(categorize_mime("audio/mpeg", Path::new("test.mp3")), FileTypeCategory::Audio);
-        assert_eq!(categorize_mime("text/plain", Path::new("test.txt")), FileTypeCategory::Text);
-        assert_eq!(categorize_mime("application/pdf", Path::new("test.pdf")), FileTypeCategory::Document);
-        assert_eq!(categorize_mime("application/zip", Path::new("test.zip")), FileTypeCategory::Archive);
-        assert_eq!(categorize_mime("inode/directory", Path::new("test")), FileTypeCategory::Directory);
+        assert_eq!(
+            categorize_mime("image/png", Path::new("test.png")),
+            FileTypeCategory::Image
+        );
+        assert_eq!(
+            categorize_mime("video/mp4", Path::new("test.mp4")),
+            FileTypeCategory::Video
+        );
+        assert_eq!(
+            categorize_mime("audio/mpeg", Path::new("test.mp3")),
+            FileTypeCategory::Audio
+        );
+        assert_eq!(
+            categorize_mime("text/plain", Path::new("test.txt")),
+            FileTypeCategory::Text
+        );
+        assert_eq!(
+            categorize_mime("application/pdf", Path::new("test.pdf")),
+            FileTypeCategory::Document
+        );
+        assert_eq!(
+            categorize_mime("application/zip", Path::new("test.zip")),
+            FileTypeCategory::Archive
+        );
+        assert_eq!(
+            categorize_mime("inode/directory", Path::new("test")),
+            FileTypeCategory::Directory
+        );
     }
 
     #[test]

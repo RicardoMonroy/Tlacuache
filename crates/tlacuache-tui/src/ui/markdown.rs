@@ -13,8 +13,21 @@ use crate::ui::theme::fg;
 
 /// Render `source` as lines; long lines are wrapped when drawn
 pub fn render(source: &str, theme: &Theme, dark: bool) -> Vec<Line<'static>> {
-    let mut out = Renderer { theme, dark, lines: Vec::new(), spans: Vec::new(), styles: Vec::new(), lists: Vec::new(), quote: 0, link: None, code: None };
-    for event in Parser::new_ext(source, Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES) {
+    let mut out = Renderer {
+        theme,
+        dark,
+        lines: Vec::new(),
+        spans: Vec::new(),
+        styles: Vec::new(),
+        lists: Vec::new(),
+        quote: 0,
+        link: None,
+        code: None,
+    };
+    for event in Parser::new_ext(
+        source,
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES,
+    ) {
         out.event(event);
     }
     out.flush();
@@ -43,12 +56,17 @@ struct Renderer<'a> {
 
 impl Renderer<'_> {
     fn style(&self) -> Style {
-        self.styles.iter().fold(Style::default(), |acc, s| acc.patch(*s))
+        self.styles
+            .iter()
+            .fold(Style::default(), |acc, s| acc.patch(*s))
     }
 
     fn push(&mut self, text: &str, style: Style) {
         if self.spans.is_empty() && self.quote > 0 {
-            self.spans.push(Span::styled("│ ".repeat(self.quote), fg(self.theme.foreground_inactive)));
+            self.spans.push(Span::styled(
+                "│ ".repeat(self.quote),
+                fg(self.theme.foreground_inactive),
+            ));
         }
         self.spans.push(Span::styled(sanitize_line(text), style));
     }
@@ -89,9 +107,15 @@ impl Renderer<'_> {
                     self.flush();
                 }
             }
-            Event::Start(Tag::Emphasis) => self.styles.push(Style::default().add_modifier(Modifier::ITALIC)),
-            Event::Start(Tag::Strong) => self.styles.push(Style::default().add_modifier(Modifier::BOLD)),
-            Event::Start(Tag::Strikethrough) => self.styles.push(Style::default().add_modifier(Modifier::CROSSED_OUT)),
+            Event::Start(Tag::Emphasis) => self
+                .styles
+                .push(Style::default().add_modifier(Modifier::ITALIC)),
+            Event::Start(Tag::Strong) => self
+                .styles
+                .push(Style::default().add_modifier(Modifier::BOLD)),
+            Event::Start(Tag::Strikethrough) => self
+                .styles
+                .push(Style::default().add_modifier(Modifier::CROSSED_OUT)),
             Event::End(TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough) => {
                 self.styles.pop();
             }
@@ -128,7 +152,8 @@ impl Renderer<'_> {
             Event::End(TagEnd::Item) => self.flush(),
             Event::Start(Tag::Link { dest_url, .. }) => {
                 self.link = Some(dest_url.to_string());
-                self.styles.push(Style::default().add_modifier(Modifier::UNDERLINED));
+                self.styles
+                    .push(Style::default().add_modifier(Modifier::UNDERLINED));
             }
             Event::End(TagEnd::Link) => {
                 self.styles.pop();
@@ -139,7 +164,9 @@ impl Renderer<'_> {
             Event::Start(Tag::CodeBlock(kind)) => {
                 self.blank();
                 let lang = match kind {
-                    CodeBlockKind::Fenced(lang) => lang.split_whitespace().next().unwrap_or("").to_string(),
+                    CodeBlockKind::Fenced(lang) => {
+                        lang.split_whitespace().next().unwrap_or("").to_string()
+                    }
                     CodeBlockKind::Indented => String::new(),
                 };
                 self.code = Some((lang, String::new()));
@@ -147,11 +174,16 @@ impl Renderer<'_> {
             Event::End(TagEnd::CodeBlock) => {
                 if let Some((lang, text)) = self.code.take() {
                     let lines: Vec<String> = text.lines().map(sanitize_line).collect();
-                    self.lines.extend(highlight_lang(&lang, &lines, self.dark).into_iter().map(|line| {
-                        let mut spans = vec![Span::styled("  ", dim)];
-                        spans.extend(line.spans);
-                        Line::from(spans)
-                    }));
+                    self.lines
+                        .extend(
+                            highlight_lang(&lang, &lines, self.dark)
+                                .into_iter()
+                                .map(|line| {
+                                    let mut spans = vec![Span::styled("  ", dim)];
+                                    spans.extend(line.spans);
+                                    Line::from(spans)
+                                }),
+                        );
                 }
                 self.blank();
             }
@@ -191,7 +223,10 @@ mod tests {
     use super::*;
 
     fn text(lines: &[Line]) -> Vec<String> {
-        lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect()
+        lines
+            .iter()
+            .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+            .collect()
     }
 
     #[test]
@@ -201,13 +236,24 @@ mod tests {
         let lines = render(md, &theme, true);
         let plain = text(&lines);
         assert_eq!(plain[0], "Título");
-        assert!(lines[0].spans[0].style.add_modifier.contains(Modifier::BOLD));
-        assert!(plain.contains(&"Texto con negrita y enlace (https://ej.mx).".to_string()), "{plain:?}");
+        assert!(
+            lines[0].spans[0]
+                .style
+                .add_modifier
+                .contains(Modifier::BOLD)
+        );
+        assert!(
+            plain.contains(&"Texto con negrita y enlace (https://ej.mx).".to_string()),
+            "{plain:?}"
+        );
         assert!(plain.contains(&"• uno".to_string()));
         assert!(plain.contains(&"  1. a".to_string()), "{plain:?}");
         assert!(plain.iter().any(|l| l == "  fn main() {}"), "{plain:?}");
         // The code block is highlighted (several colored spans)
-        let code = lines.iter().find(|l| text(std::slice::from_ref(l))[0].contains("fn main")).unwrap();
+        let code = lines
+            .iter()
+            .find(|l| text(std::slice::from_ref(l))[0].contains("fn main"))
+            .unwrap();
         assert!(code.spans.len() > 2);
     }
 

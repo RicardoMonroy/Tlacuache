@@ -38,7 +38,9 @@ pub fn fg(c: ThemeColor) -> Style {
 
 /// Style with the background and foreground of a pair
 pub fn pair(p: ColorPair) -> Style {
-    Style::default().fg(color(p.foreground)).bg(color(p.background))
+    Style::default()
+        .fg(color(p.foreground))
+        .bg(color(p.background))
 }
 
 #[cfg(test)]

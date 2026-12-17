@@ -4,11 +4,11 @@ use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
+    Frame,
     layout::{Alignment, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph, Wrap},
-    Frame,
 };
 use time::macros::format_description;
 use tlacuache_tui_core::bulk_rename::{self, Plan};
@@ -79,10 +79,10 @@ impl TextInput {
 
     /// Put the cursor before the extension ("foto|.jpg"), for renaming files
     pub fn cursor_before_extension(mut self) -> Self {
-        if let Some(dot) = self.chars.iter().rposition(|&c| c == '.') {
-            if dot > 0 {
-                self.cursor = dot;
-            }
+        if let Some(dot) = self.chars.iter().rposition(|&c| c == '.')
+            && dot > 0
+        {
+            self.cursor = dot;
         }
         self
     }
@@ -133,7 +133,10 @@ impl TextInput {
         let after: String = visible.iter().skip(cursor + 1).collect();
         Line::from(vec![
             Span::raw(before),
-            Span::styled(at.to_string(), Style::default().add_modifier(Modifier::REVERSED)),
+            Span::styled(
+                at.to_string(),
+                Style::default().add_modifier(Modifier::REVERSED),
+            ),
             Span::raw(after),
         ])
     }
@@ -142,13 +145,31 @@ impl TextInput {
 /// A modal dialog
 #[derive(Debug, Clone)]
 pub enum Dialog {
-    Delete { sources: Vec<PathBuf>, total: Option<(u64, usize)> },
-    Confirm { title: String, lines: Vec<String>, action: ConfirmAction },
-    Input { title: String, prompt: String, input: TextInput, purpose: InputPurpose },
-    Conflict { info: ConflictInfo, apply_all: bool },
+    Delete {
+        sources: Vec<PathBuf>,
+        total: Option<(u64, usize)>,
+    },
+    Confirm {
+        title: String,
+        lines: Vec<String>,
+        action: ConfirmAction,
+    },
+    Input {
+        title: String,
+        prompt: String,
+        input: TextInput,
+        purpose: InputPurpose,
+    },
+    Conflict {
+        info: ConflictInfo,
+        apply_all: bool,
+    },
     BulkRename(BulkRename),
     /// Text to search for; Tab switches between name and content
-    Search { input: TextInput, mode: SearchMode },
+    Search {
+        input: TextInput,
+        mode: SearchMode,
+    },
 }
 
 /// Bulk rename dialog: find/replace fields and a live, scrollable preview
@@ -187,9 +208,14 @@ impl BulkRename {
             KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(10),
             KeyCode::PageDown => self.scroll = (self.scroll + 10).min(last),
             _ => {
-                let input = if self.on_replace { &mut self.replace } else { &mut self.find };
+                let input = if self.on_replace {
+                    &mut self.replace
+                } else {
+                    &mut self.find
+                };
                 if input.handle_key(key) {
-                    self.plan = bulk_rename::plan(&self.sources, &self.find.text(), &self.replace.text());
+                    self.plan =
+                        bulk_rename::plan(&self.sources, &self.find.text(), &self.replace.text());
                 }
             }
         }
@@ -202,9 +228,15 @@ impl BulkRename {
         let error = fg(theme.colors.error);
         let border = color(theme.dialog.border.color);
 
-        let width = screen.width.saturating_sub(4).clamp(30, 100).min(screen.width);
+        let width = screen
+            .width
+            .saturating_sub(4)
+            .clamp(30, 100)
+            .min(screen.width);
         // Fields, hint, summary, blank and keys take 6 rows, plus the border
-        let height = (self.plan.items.len() as u16 + 8).clamp(10, screen.height.saturating_sub(2).max(10)).min(screen.height);
+        let height = (self.plan.items.len() as u16 + 8)
+            .clamp(10, screen.height.saturating_sub(2).max(10))
+            .min(screen.height);
         let area = Rect::new(
             screen.x + (screen.width.saturating_sub(width)) / 2,
             screen.y + (screen.height.saturating_sub(height)) / 2,
@@ -215,7 +247,10 @@ impl BulkRename {
             .borders(Borders::ALL)
             .style(fg(theme.dialog.foreground).bg(color(theme.dialog.background)))
             .border_style(Style::default().fg(border))
-            .title(Span::styled(" Renombrado masivo ", Style::default().fg(border).add_modifier(Modifier::BOLD)));
+            .title(Span::styled(
+                " Renombrado masivo ",
+                Style::default().fg(border).add_modifier(Modifier::BOLD),
+            ));
         let inner = block.inner(area);
 
         let field = |label: &'static str, input: &TextInput, active: bool| {
@@ -224,17 +259,26 @@ impl BulkRename {
             } else {
                 Line::from(sanitize_line(&input.text()))
             };
-            line.spans.insert(0, Span::styled(label, if active { key } else { dim }));
+            line.spans
+                .insert(0, Span::styled(label, if active { key } else { dim }));
             line
         };
         let conflicts = self.plan.conflicts();
         let summary = match &self.plan.error {
             Some(e) => Line::from(Span::styled(e.clone(), error)),
             None if conflicts > 0 => Line::from(Span::styled(
-                format!("{} cambian · {} con conflicto: corrígelos para aplicar", self.plan.changes(), conflicts),
+                format!(
+                    "{} cambian · {} con conflicto: corrígelos para aplicar",
+                    self.plan.changes(),
+                    conflicts
+                ),
                 error,
             )),
-            None => Line::from(format!("{} de {} cambian", self.plan.changes(), self.plan.items.len())),
+            None => Line::from(format!(
+                "{} de {} cambian",
+                self.plan.changes(),
+                self.plan.items.len()
+            )),
         };
         let mut lines = vec![
             field("Buscar     ", &self.find, !self.on_replace),
@@ -288,19 +332,39 @@ impl BulkRename {
 
 impl Dialog {
     pub fn confirm(title: impl Into<String>, lines: Vec<String>, action: ConfirmAction) -> Self {
-        Dialog::Confirm { title: title.into(), lines, action }
+        Dialog::Confirm {
+            title: title.into(),
+            lines,
+            action,
+        }
     }
 
-    pub fn input(title: impl Into<String>, prompt: impl Into<String>, input: TextInput, purpose: InputPurpose) -> Self {
-        Dialog::Input { title: title.into(), prompt: prompt.into(), input, purpose }
+    pub fn input(
+        title: impl Into<String>,
+        prompt: impl Into<String>,
+        input: TextInput,
+        purpose: InputPurpose,
+    ) -> Self {
+        Dialog::Input {
+            title: title.into(),
+            prompt: prompt.into(),
+            input,
+            purpose,
+        }
     }
 
     pub fn conflict(info: ConflictInfo) -> Self {
-        Dialog::Conflict { info, apply_all: false }
+        Dialog::Conflict {
+            info,
+            apply_all: false,
+        }
     }
 
     pub fn search() -> Self {
-        Dialog::Search { input: TextInput::new(""), mode: SearchMode::Name }
+        Dialog::Search {
+            input: TextInput::new(""),
+            mode: SearchMode::Name,
+        }
     }
 
     pub fn handle_key(&mut self, key: KeyEvent) -> DialogOutcome {
@@ -309,7 +373,11 @@ impl Dialog {
                 KeyCode::Enter => DialogOutcome::Search(input.text(), *mode),
                 KeyCode::Esc => DialogOutcome::Close,
                 KeyCode::Tab | KeyCode::BackTab => {
-                    *mode = if *mode == SearchMode::Name { SearchMode::Content } else { SearchMode::Name };
+                    *mode = if *mode == SearchMode::Name {
+                        SearchMode::Content
+                    } else {
+                        SearchMode::Name
+                    };
                     DialogOutcome::Pending
                 }
                 _ => {
@@ -319,9 +387,13 @@ impl Dialog {
             },
             Dialog::Delete { sources, .. } => match key.code {
                 KeyCode::Char('s') | KeyCode::Char('S') => {
-                    DialogOutcome::Confirmed(ConfirmAction::Run(OpRequest::Delete { sources: sources.clone() }))
+                    DialogOutcome::Confirmed(ConfirmAction::Run(OpRequest::Delete {
+                        sources: sources.clone(),
+                    }))
                 }
-                KeyCode::Enter | KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => DialogOutcome::Close,
+                KeyCode::Enter | KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                    DialogOutcome::Close
+                }
                 _ => DialogOutcome::Pending,
             },
             Dialog::Confirm { action, .. } => match key.code {
@@ -350,7 +422,9 @@ impl Dialog {
                     KeyCode::Char('r') | KeyCode::Char('R') => {
                         resolve(ConflictAction::Overwrite, ConflictAction::OverwriteAll)
                     }
-                    KeyCode::Char('o') | KeyCode::Char('O') => resolve(ConflictAction::Skip, ConflictAction::SkipAll),
+                    KeyCode::Char('o') | KeyCode::Char('O') => {
+                        resolve(ConflictAction::Skip, ConflictAction::SkipAll)
+                    }
                     KeyCode::Char('n') | KeyCode::Char('N') => {
                         resolve(ConflictAction::Rename, ConflictAction::RenameAll)
                     }
@@ -377,7 +451,10 @@ impl Dialog {
                 let what = crate::app::describe_targets(sources);
                 let size = match total {
                     Some((bytes, files)) => format!(
-                        "{} {} · {}", files, if *files == 1 { "archivo" } else { "archivos" }, format_bytes(*bytes)
+                        "{} {} · {}",
+                        files,
+                        if *files == 1 { "archivo" } else { "archivos" },
+                        format_bytes(*bytes)
                     ),
                     None => "Calculando tamaño…".into(),
                 };
@@ -388,7 +465,11 @@ impl Dialog {
                     Line::default(),
                     Line::from("S borrar · Esc cancelar"),
                 ];
-                ("Borrar permanentemente".into(), color(theme.colors.error), out)
+                (
+                    "Borrar permanentemente".into(),
+                    color(theme.colors.error),
+                    out,
+                )
             }
             Dialog::Confirm { title, lines, .. } => {
                 let mut out: Vec<Line> = lines.iter().map(|l| Line::from(l.clone())).collect();
@@ -428,15 +509,36 @@ impl Dialog {
                         format!("{} · {}", format_bytes(size), date)
                     }
                 };
-                let name = info.destination.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-                let folder = info.destination.parent().map(|p| p.display().to_string()).unwrap_or_default();
-                let replace_label = if info.is_directory { " combinar   " } else { " reemplazar   " };
+                let name = info
+                    .destination
+                    .file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                let folder = info
+                    .destination
+                    .parent()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default();
+                let replace_label = if info.is_directory {
+                    " combinar   "
+                } else {
+                    " reemplazar   "
+                };
                 let out = vec![
-                    Line::from(vec![Span::raw("Ya existe "), Span::styled(name, Style::default().add_modifier(Modifier::BOLD))]),
+                    Line::from(vec![
+                        Span::raw("Ya existe "),
+                        Span::styled(name, Style::default().add_modifier(Modifier::BOLD)),
+                    ]),
                     Line::from(Span::styled(format!("en {}", folder), dim)),
                     Line::default(),
-                    Line::from(vec![Span::styled("Origen   ", dim), Span::raw(describe(info.source_size, info.source_modified))]),
-                    Line::from(vec![Span::styled("Destino  ", dim), Span::raw(describe(info.dest_size, info.dest_modified))]),
+                    Line::from(vec![
+                        Span::styled("Origen   ", dim),
+                        Span::raw(describe(info.source_size, info.source_modified)),
+                    ]),
+                    Line::from(vec![
+                        Span::styled("Destino  ", dim),
+                        Span::raw(describe(info.dest_size, info.dest_modified)),
+                    ]),
                     Line::default(),
                     Line::from(vec![
                         Span::styled("R", key),
@@ -448,7 +550,11 @@ impl Dialog {
                     ]),
                     Line::from(vec![
                         Span::styled("T", key),
-                        Span::raw(if *apply_all { " [x] aplicar a todos   " } else { " [ ] aplicar a todos   " }),
+                        Span::raw(if *apply_all {
+                            " [x] aplicar a todos   "
+                        } else {
+                            " [ ] aplicar a todos   "
+                        }),
                         Span::styled("Esc", key),
                         Span::raw(" cancelar operación"),
                     ]),
@@ -459,7 +565,11 @@ impl Dialog {
                 let option = |label: &'static str, on: bool| {
                     Span::styled(
                         format!("{} {}", if on { "(•)" } else { "( )" }, label),
-                        if on { Style::default().add_modifier(Modifier::BOLD) } else { dim },
+                        if on {
+                            Style::default().add_modifier(Modifier::BOLD)
+                        } else {
+                            dim
+                        },
                     )
                 };
                 let out = vec![
@@ -485,13 +595,19 @@ impl Dialog {
             }
         };
 
-        let width = screen.width.saturating_sub(4).min(64).max(20);
+        let width = screen.width.saturating_sub(4).clamp(20, 64);
         // Height after wrapping; word wrapping can need one row more than the
         // character count suggests, so wrapped lines get a spare row
         let inner_width = width.saturating_sub(2).max(1) as usize;
         let rows: usize = lines
             .iter()
-            .map(|l| if l.width() <= inner_width { 1 } else { l.width().div_ceil(inner_width) + 1 })
+            .map(|l| {
+                if l.width() <= inner_width {
+                    1
+                } else {
+                    l.width().div_ceil(inner_width) + 1
+                }
+            })
             .sum();
         let height = (rows as u16 + 2).min(screen.height);
         let area = Rect::new(
@@ -504,7 +620,10 @@ impl Dialog {
             .borders(Borders::ALL)
             .style(fg(theme.dialog.foreground).bg(color(theme.dialog.background)))
             .border_style(Style::default().fg(border))
-            .title(Span::styled(format!(" {} ", title), Style::default().fg(border).add_modifier(Modifier::BOLD)));
+            .title(Span::styled(
+                format!(" {} ", title),
+                Style::default().fg(border).add_modifier(Modifier::BOLD),
+            ));
         let inner = block.inner(area);
 
         if let Dialog::Input { input, .. } | Dialog::Search { input, .. } = self {
@@ -513,7 +632,10 @@ impl Dialog {
 
         frame.render_widget(Clear, area);
         frame.render_widget(
-            Paragraph::new(lines).block(block).wrap(Wrap { trim: false }).alignment(Alignment::Left),
+            Paragraph::new(lines)
+                .block(block)
+                .wrap(Wrap { trim: false })
+                .alignment(Alignment::Left),
             area,
         );
         area
@@ -532,20 +654,46 @@ mod tests {
     fn test_delete_confirmation_keys_and_rendering() {
         let dir = tempfile::tempdir().unwrap();
         let source = dir.path().join("example");
-        let mut dialog = Dialog::Delete { sources: vec![source.clone()], total: None };
-        for code in [KeyCode::Enter, KeyCode::Esc, KeyCode::Char('n'), KeyCode::Char('N')] {
+        let mut dialog = Dialog::Delete {
+            sources: vec![source.clone()],
+            total: None,
+        };
+        for code in [
+            KeyCode::Enter,
+            KeyCode::Esc,
+            KeyCode::Char('n'),
+            KeyCode::Char('N'),
+        ] {
             assert_eq!(dialog.handle_key(key(code)), DialogOutcome::Close);
         }
-        assert_eq!(dialog.handle_key(key(KeyCode::Char('y'))), DialogOutcome::Pending);
+        assert_eq!(
+            dialog.handle_key(key(KeyCode::Char('y'))),
+            DialogOutcome::Pending
+        );
         for code in [KeyCode::Char('s'), KeyCode::Char('S')] {
-            assert_eq!(dialog.handle_key(key(code)), DialogOutcome::Confirmed(ConfirmAction::Run(
-                OpRequest::Delete { sources: vec![source.clone()] }
-            )));
+            assert_eq!(
+                dialog.handle_key(key(code)),
+                DialogOutcome::Confirmed(ConfirmAction::Run(OpRequest::Delete {
+                    sources: vec![source.clone()]
+                }))
+            );
         }
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
-        let render = |terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>, dialog: &Dialog| {
-            terminal.draw(|frame| { dialog.render(frame, frame.area(), &Theme::default()); }).unwrap();
-            terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect::<String>()
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+        let render = |terminal: &mut ratatui::Terminal<ratatui::backend::TestBackend>,
+                      dialog: &Dialog| {
+            terminal
+                .draw(|frame| {
+                    dialog.render(frame, frame.area(), &Theme::default());
+                })
+                .unwrap();
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|cell| cell.symbol())
+                .collect::<String>()
         };
         assert!(render(&mut terminal, &dialog).contains("Calculando tamaño…"));
         if let Dialog::Delete { total, .. } = &mut dialog {
@@ -565,7 +713,10 @@ mod tests {
             assert!(render(&mut terminal, &dialog).contains(expected));
         }
         let mut normal = Dialog::confirm("Normal", vec![], ConfirmAction::CancelOperation);
-        assert_eq!(normal.handle_key(key(KeyCode::Enter)), DialogOutcome::Confirmed(ConfirmAction::CancelOperation));
+        assert_eq!(
+            normal.handle_key(key(KeyCode::Enter)),
+            DialogOutcome::Confirmed(ConfirmAction::CancelOperation)
+        );
     }
 
     #[test]
@@ -581,21 +732,44 @@ mod tests {
         assert_eq!(input.text(), "oto2.jp");
         input.handle_key(KeyEvent::new(KeyCode::Char('u'), KeyModifiers::CONTROL));
         assert_eq!(input.text(), "");
-        assert_eq!(TextInput::new(".bashrc").cursor_before_extension().cursor, 7);
+        assert_eq!(
+            TextInput::new(".bashrc").cursor_before_extension().cursor,
+            7
+        );
     }
 
     #[test]
     fn test_search_dialog_mode_and_submit() {
         let mut dialog = Dialog::search();
         for c in "nota".chars() {
-            assert_eq!(dialog.handle_key(key(KeyCode::Char(c))), DialogOutcome::Pending);
+            assert_eq!(
+                dialog.handle_key(key(KeyCode::Char(c))),
+                DialogOutcome::Pending
+            );
         }
-        assert_eq!(dialog.handle_key(key(KeyCode::Enter)), DialogOutcome::Search("nota".into(), SearchMode::Name));
+        assert_eq!(
+            dialog.handle_key(key(KeyCode::Enter)),
+            DialogOutcome::Search("nota".into(), SearchMode::Name)
+        );
         dialog.handle_key(key(KeyCode::Tab));
-        assert_eq!(dialog.handle_key(key(KeyCode::Enter)), DialogOutcome::Search("nota".into(), SearchMode::Content));
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
-        terminal.draw(|frame| { dialog.render(frame, frame.area(), &Theme::default()); }).unwrap();
-        let text: String = terminal.backend().buffer().content.iter().map(|cell| cell.symbol()).collect();
+        assert_eq!(
+            dialog.handle_key(key(KeyCode::Enter)),
+            DialogOutcome::Search("nota".into(), SearchMode::Content)
+        );
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 20)).unwrap();
+        terminal
+            .draw(|frame| {
+                dialog.render(frame, frame.area(), &Theme::default());
+            })
+            .unwrap();
+        let text: String = terminal
+            .backend()
+            .buffer()
+            .content
+            .iter()
+            .map(|cell| cell.symbol())
+            .collect();
         assert!(text.contains("(•) por contenido"));
         assert!(text.contains("nota"));
         assert_eq!(dialog.handle_key(key(KeyCode::Esc)), DialogOutcome::Close);
@@ -615,11 +789,21 @@ mod tests {
             dest_modified: time::OffsetDateTime::UNIX_EPOCH,
         };
         let mut dialog = Dialog::conflict(info);
-        let DialogOutcome::Resolved(r) = dialog.clone().handle_key(key(KeyCode::Char('o'))) else { panic!() };
+        let DialogOutcome::Resolved(r) = dialog.clone().handle_key(key(KeyCode::Char('o'))) else {
+            panic!()
+        };
         assert_eq!(r.action, ConflictAction::Skip);
-        assert_eq!(dialog.handle_key(key(KeyCode::Char('t'))), DialogOutcome::Pending);
-        let DialogOutcome::Resolved(r) = dialog.handle_key(key(KeyCode::Char('r'))) else { panic!() };
+        assert_eq!(
+            dialog.handle_key(key(KeyCode::Char('t'))),
+            DialogOutcome::Pending
+        );
+        let DialogOutcome::Resolved(r) = dialog.handle_key(key(KeyCode::Char('r'))) else {
+            panic!()
+        };
         assert_eq!(r.action, ConflictAction::OverwriteAll);
-        assert_eq!(dialog.handle_key(key(KeyCode::Esc)), DialogOutcome::CancelOperation);
+        assert_eq!(
+            dialog.handle_key(key(KeyCode::Esc)),
+            DialogOutcome::CancelOperation
+        );
     }
 }

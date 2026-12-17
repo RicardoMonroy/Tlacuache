@@ -20,7 +20,11 @@ pub fn move_in_grid(index: usize, len: usize, cols: usize, dx: isize, dy: isize)
     let target = index as isize + dx + dy * cols;
     if dy != 0 && !(0..len as isize).contains(&target) {
         // Leaving the grid vertically: clamp to the first/last entry instead of wrapping
-        return if dy < 0 { index % cols as usize } else { len - 1 };
+        return if dy < 0 {
+            index % cols as usize
+        } else {
+            len - 1
+        };
     }
     target.clamp(0, len as isize - 1) as usize
 }

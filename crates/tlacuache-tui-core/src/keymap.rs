@@ -78,15 +78,49 @@ impl Action {
     pub fn all() -> &'static [Action] {
         use Action::*;
         &[
-            GoUp, HistoryBack, HistoryForward, Search,
-            MarkDown, MarkUp, SelectAll, InvertSelection,
-            CopyToPanel, MoveToPanel, CopyFiles, CutFiles, PasteFiles, Rename, NewDirectory, NewFile, Trash, Delete, Undo,
-            NewTab, CloseTab, NextTab, PrevTab,
-            ToggleDualPane, ToggleTerminal, LeaveTerminal, ToggleSidebar, SidebarNarrower, SidebarWider,
-            TogglePreview, ToggleHidden,
-            ViewColumns, ViewList, ViewIcons,
-            SwitchPanel, FocusLeftPanel, FocusRightPanel, FocusSidebar, FocusPathBar,
-            Refresh, OpenExternalTerminal, Help, Quit,
+            GoUp,
+            HistoryBack,
+            HistoryForward,
+            Search,
+            MarkDown,
+            MarkUp,
+            SelectAll,
+            InvertSelection,
+            CopyToPanel,
+            MoveToPanel,
+            CopyFiles,
+            CutFiles,
+            PasteFiles,
+            Rename,
+            NewDirectory,
+            NewFile,
+            Trash,
+            Delete,
+            Undo,
+            NewTab,
+            CloseTab,
+            NextTab,
+            PrevTab,
+            ToggleDualPane,
+            ToggleTerminal,
+            LeaveTerminal,
+            ToggleSidebar,
+            SidebarNarrower,
+            SidebarWider,
+            TogglePreview,
+            ToggleHidden,
+            ViewColumns,
+            ViewList,
+            ViewIcons,
+            SwitchPanel,
+            FocusLeftPanel,
+            FocusRightPanel,
+            FocusSidebar,
+            FocusPathBar,
+            Refresh,
+            OpenExternalTerminal,
+            Help,
+            Quit,
         ]
     }
 
@@ -251,11 +285,14 @@ impl Action {
         match self {
             GoUp | HistoryBack | HistoryForward | Search | FocusPathBar => "Navegación",
             MarkDown | MarkUp | SelectAll | InvertSelection => "Selección",
-            CopyToPanel | MoveToPanel | CopyFiles | CutFiles | PasteFiles | Rename | NewDirectory | NewFile | Trash | Delete | Undo => "Archivos",
+            CopyToPanel | MoveToPanel | CopyFiles | CutFiles | PasteFiles | Rename
+            | NewDirectory | NewFile | Trash | Delete | Undo => "Archivos",
             NewTab | CloseTab | NextTab | PrevTab => "Pestañas",
             SwitchPanel | FocusLeftPanel | FocusRightPanel | FocusSidebar => "Foco",
-            ToggleDualPane | ToggleTerminal | LeaveTerminal | ToggleSidebar | SidebarNarrower | SidebarWider | TogglePreview
-            | ToggleHidden | ViewColumns | ViewList | ViewIcons => "Paneles y vistas",
+            ToggleDualPane | ToggleTerminal | LeaveTerminal | ToggleSidebar | SidebarNarrower
+            | SidebarWider | TogglePreview | ToggleHidden | ViewColumns | ViewList | ViewIcons => {
+                "Paneles y vistas"
+            }
             Refresh | OpenExternalTerminal | Help | Quit => "General",
         }
     }
@@ -264,7 +301,10 @@ impl Action {
     /// focused their keys go to the sidebar instead
     pub fn is_panel_only(&self) -> bool {
         use Action::*;
-        matches!(self, GoUp | HistoryBack | HistoryForward | MarkDown | MarkUp | TogglePreview)
+        matches!(
+            self,
+            GoUp | HistoryBack | HistoryForward | MarkDown | MarkUp | TogglePreview
+        )
     }
 }
 
@@ -332,7 +372,12 @@ impl Key {
             KeyName::Char(c) => (KeyName::Char(c), false),
             other => (other, shift),
         };
-        Self { name, ctrl, alt, shift }
+        Self {
+            name,
+            ctrl,
+            alt,
+            shift,
+        }
     }
 
     pub fn plain(name: KeyName) -> Self {
@@ -518,11 +563,15 @@ impl KeyMap {
                     Err(e) => warnings.push(format!("[keys] {}: {}", action, e)),
                     Ok(key) if key.is_typing_key() => warnings.push(format!(
                         "[keys] {}: «{}» sin Ctrl/Alt se usa para filtrar; usa un modificador",
-                        action, text.trim()
+                        action,
+                        text.trim()
                     )),
                     Ok(key) => {
                         if let Some(other) = claimed.insert(key, action) {
-                            warnings.push(format!("[keys] {} está asignada a {} y a {}; se usa {}", key, other, action, action));
+                            warnings.push(format!(
+                                "[keys] {} está asignada a {} y a {}; se usa {}",
+                                key, other, action, action
+                            ));
                         }
                         if !new_keys.contains(&key) {
                             new_keys.push(key);
@@ -543,17 +592,17 @@ impl KeyMap {
     /// taken away from any other action that had them
     pub fn bind(&mut self, action: Action, keys: Vec<Key>) {
         for key in &keys {
-            if let Some(other) = self.by_key.insert(*key, action) {
-                if other != action {
-                    if let Some(other_keys) = self.bindings.get_mut(&other) {
-                        other_keys.retain(|k| k != key);
-                    }
-                }
+            if let Some(other) = self.by_key.insert(*key, action)
+                && other != action
+                && let Some(other_keys) = self.bindings.get_mut(&other)
+            {
+                other_keys.retain(|k| k != key);
             }
         }
         if let Some(old) = self.bindings.insert(action, keys) {
             for key in old {
-                if self.by_key.get(&key) == Some(&action) && !self.bindings[&action].contains(&key) {
+                if self.by_key.get(&key) == Some(&action) && !self.bindings[&action].contains(&key)
+                {
                     self.by_key.remove(&key);
                 }
             }
@@ -581,7 +630,12 @@ mod tests {
     use super::*;
 
     fn keys_config(entries: &[(&str, KeySpec)]) -> KeysConfig {
-        KeysConfig { bindings: entries.iter().map(|(n, s)| (n.to_string(), s.clone())).collect() }
+        KeysConfig {
+            bindings: entries
+                .iter()
+                .map(|(n, s)| (n.to_string(), s.clone()))
+                .collect(),
+        }
     }
 
     fn one(s: &str) -> KeySpec {
@@ -596,15 +650,30 @@ mod tests {
         assert_eq!(Key::parse("ctrl+C").unwrap(), Key::ctrl(KeyName::Char('c')));
         assert_eq!(Key::parse("Alt+.").unwrap(), Key::alt(KeyName::Char('.')));
         assert_eq!(Key::parse("Ctrl++").unwrap(), Key::ctrl(KeyName::Char('+')));
-        assert_eq!(Key::parse("Shift+Space").unwrap(), Key::shift(KeyName::Space));
-        assert_eq!(Key::parse("Ctrl+Shift+N").unwrap(), Key::new(KeyName::Char('n'), true, false, true));
-        assert_eq!(Key::parse("Ctrl+PageDown").unwrap(), Key::ctrl(KeyName::PageDown));
-        assert_eq!(Key::parse("Ctrl+AvPág").unwrap(), Key::ctrl(KeyName::PageDown));
+        assert_eq!(
+            Key::parse("Shift+Space").unwrap(),
+            Key::shift(KeyName::Space)
+        );
+        assert_eq!(
+            Key::parse("Ctrl+Shift+N").unwrap(),
+            Key::new(KeyName::Char('n'), true, false, true)
+        );
+        assert_eq!(
+            Key::parse("Ctrl+PageDown").unwrap(),
+            Key::ctrl(KeyName::PageDown)
+        );
+        assert_eq!(
+            Key::parse("Ctrl+AvPág").unwrap(),
+            Key::ctrl(KeyName::PageDown)
+        );
         assert_eq!(Key::parse("Supr").unwrap(), Key::plain(KeyName::Delete));
         assert_eq!(Key::parse("Alt+↑").unwrap(), Key::alt(KeyName::Up));
         assert_eq!(Key::parse("F12").unwrap(), Key::plain(KeyName::F(12)));
         assert_eq!(Key::parse("N").unwrap(), Key::plain(KeyName::Char('n')));
-        assert_eq!(Key::parse("Shift+n").unwrap(), Key::shift(KeyName::Char('n')));
+        assert_eq!(
+            Key::parse("Shift+n").unwrap(),
+            Key::shift(KeyName::Char('n'))
+        );
         assert!(Key::parse("").is_err());
         assert!(Key::parse("F99").is_err());
         assert!(Key::parse("Hyper+X").is_err());
@@ -644,7 +713,10 @@ mod tests {
         assert_eq!(action("F1"), Some(Action::Help));
         assert_eq!(action("Ctrl+Shift+Tab"), Some(Action::LeaveTerminal));
         assert_eq!(Action::LeaveTerminal.description(), "Salir de la terminal");
-        assert_eq!(Action::LeaveTerminal.group(), Action::ToggleTerminal.group());
+        assert_eq!(
+            Action::LeaveTerminal.group(),
+            Action::ToggleTerminal.group()
+        );
         assert_eq!(action("Alt+Shift+→"), Some(Action::SidebarWider));
     }
 
@@ -677,15 +749,24 @@ mod tests {
     fn test_override_replaces_defaults() {
         let (km, warnings) = KeyMap::from_config(&keys_config(&[("new_tab", one("Ctrl+N"))]));
         assert!(warnings.is_empty(), "{:?}", warnings);
-        assert_eq!(km.action_for(&Key::parse("Ctrl+N").unwrap()), Some(Action::NewTab));
+        assert_eq!(
+            km.action_for(&Key::parse("Ctrl+N").unwrap()),
+            Some(Action::NewTab)
+        );
         assert_eq!(km.action_for(&Key::parse("Ctrl+T").unwrap()), None);
-        assert_eq!(km.first_key(Action::NewTab), Some(Key::parse("Ctrl+N").unwrap()));
+        assert_eq!(
+            km.first_key(Action::NewTab),
+            Some(Key::parse("Ctrl+N").unwrap())
+        );
     }
 
     #[test]
     fn test_search_defaults() {
         let km = KeyMap::with_defaults();
-        assert_eq!(km.action_for(&Key::parse("Ctrl+F").unwrap()), Some(Action::Search));
+        assert_eq!(
+            km.action_for(&Key::parse("Ctrl+F").unwrap()),
+            Some(Action::Search)
+        );
         assert_eq!(Action::from_str("search").unwrap(), Action::Search);
         assert_eq!(Action::Search.group(), "Navegación");
     }
@@ -694,7 +775,10 @@ mod tests {
     fn test_new_file_override() {
         let (km, warnings) = KeyMap::from_config(&keys_config(&[("new_file", one("Ctrl+Alt+F"))]));
         assert!(warnings.is_empty(), "{:?}", warnings);
-        assert_eq!(km.action_for(&Key::parse("Ctrl+Alt+F").unwrap()), Some(Action::NewFile));
+        assert_eq!(
+            km.action_for(&Key::parse("Ctrl+Alt+F").unwrap()),
+            Some(Action::NewFile)
+        );
         assert_eq!(km.action_for(&Key::parse("Ctrl+Alt+N").unwrap()), None);
         assert_eq!(Action::NewFile.description(), "Nuevo archivo vacío");
         assert_eq!(Action::NewFile.group(), "Archivos");
@@ -708,9 +792,15 @@ mod tests {
             KeySpec::Many(vec!["F4".into(), "Ctrl+H".into()]),
         )]));
         assert!(warnings.is_empty(), "{:?}", warnings);
-        assert_eq!(km.action_for(&Key::parse("Ctrl+H").unwrap()), Some(Action::ToggleTerminal));
+        assert_eq!(
+            km.action_for(&Key::parse("Ctrl+H").unwrap()),
+            Some(Action::ToggleTerminal)
+        );
         // toggle_hidden keeps its other default
-        assert_eq!(km.keys(Action::ToggleHidden), &[Key::parse("Alt+.").unwrap()]);
+        assert_eq!(
+            km.keys(Action::ToggleHidden),
+            &[Key::parse("Alt+.").unwrap()]
+        );
     }
 
     #[test]
@@ -727,14 +817,31 @@ mod tests {
             ("no_existe", one("Ctrl+X")),
             ("rename", one("Ctrl+Nada")),
             ("quit", one("q")),
-            ("close_tab", KeySpec::Many(vec!["x".into(), "Ctrl+K".into()])),
+            (
+                "close_tab",
+                KeySpec::Many(vec!["x".into(), "Ctrl+K".into()]),
+            ),
         ]));
         assert_eq!(warnings.len(), 4, "{:?}", warnings);
         assert!(warnings.iter().any(|w| w.contains("no_existe")));
-        assert!(warnings.iter().any(|w| w.contains("rename") && w.contains("Ctrl+Nada")));
-        assert!(warnings.iter().any(|w| w.contains("quit") && w.contains("filtrar")));
-        assert_eq!(km.first_key(Action::Rename), Some(Key::plain(KeyName::F(2))));
-        assert_eq!(km.first_key(Action::Quit), Some(Key::ctrl(KeyName::Char('q'))));
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("rename") && w.contains("Ctrl+Nada"))
+        );
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("quit") && w.contains("filtrar"))
+        );
+        assert_eq!(
+            km.first_key(Action::Rename),
+            Some(Key::plain(KeyName::F(2)))
+        );
+        assert_eq!(
+            km.first_key(Action::Quit),
+            Some(Key::ctrl(KeyName::Char('q')))
+        );
         assert_eq!(km.keys(Action::CloseTab), &[Key::parse("Ctrl+K").unwrap()]);
         assert_eq!(km.action_for(&Key::plain(KeyName::Char('q'))), None);
     }
@@ -746,7 +853,10 @@ mod tests {
             ("refresh", one("Ctrl+N")),
         ]));
         assert_eq!(warnings.len(), 1, "{:?}", warnings);
-        assert_eq!(km.action_for(&Key::parse("Ctrl+N").unwrap()), Some(Action::Refresh));
+        assert_eq!(
+            km.action_for(&Key::parse("Ctrl+N").unwrap()),
+            Some(Action::Refresh)
+        );
         assert!(km.keys(Action::NewTab).is_empty());
     }
 }

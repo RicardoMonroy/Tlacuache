@@ -7,21 +7,25 @@ use tracing::debug;
 
 use tlacuache_tui_core::{
     bulk_rename,
-    undo::{self, UndoStep},
     clipboard::{self, FileClipboard, SystemTool},
     config::{Config, TerminalConfig, ViewMode},
-    keymap::{Action, KeyMap},
     fs::ops_runner::{self, OpRequest},
+    keymap::{Action, KeyMap},
     ops::ConflictInfo,
     sort::{SortBy, SortOrder},
+    undo::{self, UndoStep},
 };
 
 use crate::event_handler::AppEvent;
 use crate::keys;
-use crate::layout::{calculate_layout, panel_areas, panel_render_options, tab_at, FocusArea, LayoutResult};
-use crate::ui::help::HelpView;
+use crate::layout::{
+    FocusArea, LayoutResult, calculate_layout, panel_areas, panel_render_options, tab_at,
+};
 use crate::settings::{ConfigWatch, Settings};
-use crate::ui::dialogs::{BulkRename, ConfirmAction, Dialog, DialogOutcome, InputPurpose, TextInput};
+use crate::ui::dialogs::{
+    BulkRename, ConfirmAction, Dialog, DialogOutcome, InputPurpose, TextInput,
+};
+use crate::ui::help::HelpView;
 use crate::ui::ops_panel::{self, OpsEvent, OpsPanel};
 use crate::ui::sidebar::Sidebar;
 use crate::ui::tab_page::count_label;
@@ -41,7 +45,9 @@ const DOUBLE_CLICK_TIME: std::time::Duration = std::time::Duration::from_millis(
 /// Where the config puts the preview
 fn preview_position(config: &Config) -> crate::layout::PreviewPosition {
     match config.preview.position {
-        tlacuache_tui_core::config::PreviewPosition::Bottom => crate::layout::PreviewPosition::Bottom,
+        tlacuache_tui_core::config::PreviewPosition::Bottom => {
+            crate::layout::PreviewPosition::Bottom
+        }
         tlacuache_tui_core::config::PreviewPosition::Right => crate::layout::PreviewPosition::Right,
     }
 }
@@ -125,7 +131,12 @@ pub struct App {
 impl App {
     /// Create the application, applying `config` and `keymap`. Both panels
     /// open in `start_dir` (the home directory if `None`).
-    pub fn new(config: Config, keymap: KeyMap, start_dir: Option<PathBuf>, event_tx: mpsc::UnboundedSender<AppEvent>) -> Result<Self> {
+    pub fn new(
+        config: Config,
+        keymap: KeyMap,
+        start_dir: Option<PathBuf>,
+        event_tx: mpsc::UnboundedSender<AppEvent>,
+    ) -> Result<Self> {
         let start_dir = start_dir
             .or_else(dirs::home_dir)
             .unwrap_or_else(|| PathBuf::from("/"));
@@ -186,7 +197,11 @@ impl App {
             clipboard: None,
             cut_paths: Default::default(),
             // Tests must never touch the user's real clipboard
-            system_clipboard: if cfg!(test) { None } else { clipboard::system_tool() },
+            system_clipboard: if cfg!(test) {
+                None
+            } else {
+                clipboard::system_tool()
+            },
         })
     }
 
@@ -209,10 +224,17 @@ impl App {
         self.refresh_all();
         let mut message = format!("Deshecho: {}", step.describe());
         if !report.problems.is_empty() {
-            message = if report.done == 0 { format!("No se pudo deshacer: {}", step.describe()) } else { message };
+            message = if report.done == 0 {
+                format!("No se pudo deshacer: {}", step.describe())
+            } else {
+                message
+            };
             message.push_str(&format!(" · {}", report.problems.join(" · ")));
         }
-        self.set_status_for(message, std::time::Duration::from_secs(if report.problems.is_empty() { 3 } else { 10 }));
+        self.set_status_for(
+            message,
+            std::time::Duration::from_secs(if report.problems.is_empty() { 3 } else { 10 }),
+        );
     }
 
     /// Reload the settings whenever `config_path` (or the active user theme
@@ -223,7 +245,9 @@ impl App {
 
     fn reload_config_if_changed(&mut self) {
         let theme_name = self.config.effective_theme().to_string();
-        let Some(watch) = self.config_watch.as_mut() else { return };
+        let Some(watch) = self.config_watch.as_mut() else {
+            return;
+        };
         if !watch.changed(&theme_name) {
             return;
         }
@@ -240,7 +264,12 @@ impl App {
     /// Apply reloaded settings. Hidden files, dual pane and sidebar width only
     /// change if their value in the file changed, so session toggles survive.
     pub fn apply_settings(&mut self, settings: Settings) {
-        let Settings { config, keymap, theme, warnings } = settings;
+        let Settings {
+            config,
+            keymap,
+            theme,
+            warnings,
+        } = settings;
         let old = std::mem::replace(&mut self.config, config);
         let (old_general, general) = (&old.general, self.config.general.clone());
         self.keymap = keymap;
@@ -248,7 +277,8 @@ impl App {
         self.sidebar.set_favorites(&self.config.favorites);
         self.preview_position = preview_position(&self.config);
 
-        if general.show_hidden != old_general.show_hidden && general.show_hidden != self.show_hidden {
+        if general.show_hidden != old_general.show_hidden && general.show_hidden != self.show_hidden
+        {
             self.show_hidden = general.show_hidden;
             self.refresh_all();
         }
@@ -276,7 +306,11 @@ impl App {
             message.push_str(" · ");
             message.push_str(warning);
         }
-        let duration = if warnings.is_empty() { STATUS_DURATION } else { std::time::Duration::from_secs(10) };
+        let duration = if warnings.is_empty() {
+            STATUS_DURATION
+        } else {
+            std::time::Duration::from_secs(10)
+        };
         self.set_status_for(message, duration);
     }
 
@@ -387,14 +421,19 @@ impl App {
 
     /// Set the sidebar width, between `SIDEBAR_MIN_WIDTH` and half the screen, showing it if hidden
     pub fn set_sidebar_width(&mut self, width: i32) {
-        self.sidebar_width = width.clamp(SIDEBAR_MIN_WIDTH as i32, self.max_sidebar_width() as i32) as u16;
+        self.sidebar_width =
+            width.clamp(SIDEBAR_MIN_WIDTH as i32, self.max_sidebar_width() as i32) as u16;
         self.sidebar_visible = true;
     }
 
     /// Widest sidebar for the current screen
     fn max_sidebar_width(&self) -> u16 {
         // Size is unknown until the first resize event
-        if self.size.width == 0 { u16::MAX } else { (self.size.width / 2).max(SIDEBAR_MIN_WIDTH) }
+        if self.size.width == 0 {
+            u16::MAX
+        } else {
+            (self.size.width / 2).max(SIDEBAR_MIN_WIDTH)
+        }
     }
 
     /// Toggle terminal visibility in the active panel
@@ -409,10 +448,19 @@ impl App {
             // Calculate the same content area used by the renderer before launching the shell.
             self.active_panel_mut().terminal_visible = true;
             let layout = calculate_layout(self, self.size);
-            let area = if self.active_panel_index == 0 { layout.left_panel } else { layout.right_panel.unwrap_or_default() };
+            let area = if self.active_panel_index == 0 {
+                layout.left_panel
+            } else {
+                layout.right_panel.unwrap_or_default()
+            };
             let opts = panel_render_options(self, self.active_panel_index);
             let area = panel_areas(self.active_panel(), area, opts).terminal;
-            match EmbeddedTerminal::spawn(&cwd, &self.config.terminal.shell, area.height.saturating_sub(1), area.width) {
+            match EmbeddedTerminal::spawn(
+                &cwd,
+                &self.config.terminal.shell,
+                area.height.saturating_sub(1),
+                area.width,
+            ) {
                 Ok(terminal) => {
                     let panel = self.active_panel_mut();
                     panel.shell_cwd = Some(cwd.clone());
@@ -446,7 +494,14 @@ impl App {
         if let Some(panel) = self.right_panel.as_mut() {
             let _ = panel.refresh(show_hidden);
         }
-        self.set_status(if show_hidden { "Mostrando archivos ocultos" } else { "Ocultando archivos ocultos" }.to_string());
+        self.set_status(
+            if show_hidden {
+                "Mostrando archivos ocultos"
+            } else {
+                "Ocultando archivos ocultos"
+            }
+            .to_string(),
+        );
     }
 
     /// Set the window size
@@ -484,8 +539,14 @@ impl App {
 
         let action = keys::key_from_event(&key).and_then(|k| self.keymap.action_for(&k));
         if self.focus == FocusArea::Terminal {
-            if let Some(action @ (Action::ToggleTerminal | Action::LeaveTerminal | Action::FocusLeftPanel
-                | Action::FocusRightPanel | Action::FocusSidebar)) = action {
+            if let Some(
+                action @ (Action::ToggleTerminal
+                | Action::LeaveTerminal
+                | Action::FocusLeftPanel
+                | Action::FocusRightPanel
+                | Action::FocusSidebar),
+            ) = action
+            {
                 if let Some(terminal) = self.active_panel_mut().terminal.as_mut() {
                     terminal.scroll_to_bottom();
                 }
@@ -493,7 +554,9 @@ impl App {
                     self.set_status(e.to_string());
                 }
             } else if let Some(terminal) = self.active_panel_mut().terminal.as_mut() {
-                if key.modifiers == KeyModifiers::SHIFT && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown) {
+                if key.modifiers == KeyModifiers::SHIFT
+                    && matches!(key.code, KeyCode::PageUp | KeyCode::PageDown)
+                {
                     terminal.scroll(key.code == KeyCode::PageUp);
                 } else if let Err(e) = terminal.send_key(key) {
                     self.set_status(format!("Error de terminal: {e}"));
@@ -517,11 +580,11 @@ impl App {
             // and Backspace edit it instead of running their actions
             let tab = self.active_panel_mut().active_tab_mut();
             let filtering = !tab.filter_query.is_empty();
-            if let Some(c) = keys::typed_char(&key) {
-                if filtering || action.is_none() {
-                    tab.push_filter_char(c);
-                    return Ok(());
-                }
+            if let Some(c) = keys::typed_char(&key)
+                && (filtering || action.is_none())
+            {
+                tab.push_filter_char(c);
+                return Ok(());
             }
             if filtering && (key.code, key.modifiers) == (KeyCode::Backspace, KeyModifiers::NONE) {
                 tab.pop_filter_char();
@@ -623,12 +686,13 @@ impl App {
 
     /// Paste belongs only to the focused shell; modals capture input first.
     pub fn handle_paste(&mut self, text: &str) {
-        if self.focus == FocusArea::Terminal && self.dialog.is_none() && self.help.is_none() {
-            if let Some(terminal) = self.active_panel_mut().terminal.as_mut() {
-                if let Err(e) = terminal.paste(text) {
-                    self.set_status(format!("Error de terminal: {e}"));
-                }
-            }
+        if self.focus == FocusArea::Terminal
+            && self.dialog.is_none()
+            && self.help.is_none()
+            && let Some(terminal) = self.active_panel_mut().terminal.as_mut()
+            && let Err(e) = terminal.paste(text)
+        {
+            self.set_status(format!("Error de terminal: {e}"));
         }
     }
 
@@ -637,7 +701,10 @@ impl App {
         if self.ops.is_busy() {
             self.dialog = Some(Dialog::confirm(
                 "Salir",
-                vec!["Hay una operación en curso.".into(), "¿Cancelarla y salir?".into()],
+                vec![
+                    "Hay una operación en curso.".into(),
+                    "¿Cancelarla y salir?".into(),
+                ],
                 ConfirmAction::CancelAndQuit,
             ));
         } else {
@@ -655,7 +722,11 @@ impl App {
         use crossterm::event::KeyCode;
         let tab = self.active_panel_mut().active_tab_mut();
         if key.code == KeyCode::Esc {
-            if !tab.clear_filter() && !tab.cancel_search() && !tab.clear_marks() && self.ops.is_busy() {
+            if !tab.clear_filter()
+                && !tab.cancel_search()
+                && !tab.clear_marks()
+                && self.ops.is_busy()
+            {
                 self.dialog = Some(Dialog::confirm(
                     "Cancelar operación",
                     vec!["¿Cancelar la operación en curso y las que están en cola?".into()],
@@ -671,7 +742,9 @@ impl App {
 
     /// Keys while a dialog is open
     fn handle_dialog_key(&mut self, key: KeyEvent) {
-        let Some(dialog) = self.dialog.as_mut() else { return };
+        let Some(dialog) = self.dialog.as_mut() else {
+            return;
+        };
         match dialog.handle_key(key) {
             DialogOutcome::Pending => {}
             DialogOutcome::Close => self.dialog = None,
@@ -717,7 +790,10 @@ impl App {
             DialogOutcome::BulkRename(plan) => {
                 let conflicts = plan.conflicts();
                 if conflicts > 0 {
-                    self.set_status(format!("Hay {} con conflicto; corrígelos para aplicar", conflicts));
+                    self.set_status(format!(
+                        "Hay {} con conflicto; corrígelos para aplicar",
+                        conflicts
+                    ));
                     return;
                 }
                 self.dialog = None;
@@ -725,7 +801,12 @@ impl App {
                     .items
                     .iter()
                     .filter(|item| !item.unchanged())
-                    .map(|item| (item.source.clone(), item.source.with_file_name(&item.new_name)))
+                    .map(|item| {
+                        (
+                            item.source.clone(),
+                            item.source.with_file_name(&item.new_name),
+                        )
+                    })
                     .collect();
                 let result = bulk_rename::apply(&plan);
                 if result.is_ok() && !renames.is_empty() {
@@ -773,7 +854,10 @@ impl App {
 
     /// F5/F6: copy or move the marked entries (or the one under the cursor) to the other panel
     fn request_transfer(&mut self, is_move: bool) {
-        let Some(dest_dir) = self.inactive_panel().map(|p| p.active_tab().current_path.clone()) else {
+        let Some(dest_dir) = self
+            .inactive_panel()
+            .map(|p| p.active_tab().current_path.clone())
+        else {
             self.set_status("Abre el segundo panel con F3 para elegir el destino".to_string());
             return;
         };
@@ -789,7 +873,11 @@ impl App {
             return;
         }
 
-        let (verb, title) = if is_move { ("Mover", "Mover") } else { ("Copiar", "Copiar") };
+        let (verb, title) = if is_move {
+            ("Mover", "Mover")
+        } else {
+            ("Copiar", "Copiar")
+        };
         let what = describe_targets(&sources);
         let dest_label = display_path(&dest_dir);
         let request = if is_move {
@@ -823,13 +911,20 @@ impl App {
             (true, 1) => "cortado",
             (true, _) => "cortados",
         };
-        self.set_status(format!("{} {} al portapapeles", count_label(paths.len()), verb));
+        self.set_status(format!(
+            "{} {} al portapapeles",
+            count_label(paths.len()),
+            verb
+        ));
         self.set_clipboard(Some(FileClipboard { paths, cut }));
     }
 
     fn set_clipboard(&mut self, clipboard: Option<FileClipboard>) {
         self.cut_paths = match &clipboard {
-            Some(FileClipboard { paths, cut: true }) => paths.iter().map(|p| p.to_string_lossy().to_string()).collect(),
+            Some(FileClipboard { paths, cut: true }) => paths
+                .iter()
+                .map(|p| p.to_string_lossy().to_string())
+                .collect(),
             _ => Default::default(),
         };
         self.clipboard = clipboard;
@@ -839,19 +934,29 @@ impl App {
     /// with nothing copied here, take the files of the system clipboard
     fn paste_clipboard(&mut self) {
         let dest_dir = self.active_panel().active_tab().current_path.clone();
-        let FileClipboard { paths: sources, cut } = match (&self.clipboard, self.system_clipboard) {
+        let FileClipboard {
+            paths: sources,
+            cut,
+        } = match (&self.clipboard, self.system_clipboard) {
             (Some(clipboard), _) => clipboard.clone(),
             (None, Some(tool)) => FileClipboard {
                 paths: clipboard::read_system(tool, std::time::Duration::from_millis(200)),
                 cut: false,
             },
-            (None, None) => FileClipboard { paths: Vec::new(), cut: false },
+            (None, None) => FileClipboard {
+                paths: Vec::new(),
+                cut: false,
+            },
         };
         if sources.is_empty() {
             self.set_status("El portapapeles está vacío".to_string());
             return;
         }
-        if cut && sources.iter().all(|p| p.parent() == Some(dest_dir.as_path())) {
+        if cut
+            && sources
+                .iter()
+                .all(|p| p.parent() == Some(dest_dir.as_path()))
+        {
             self.set_status("El destino es la misma carpeta".to_string());
             return;
         }
@@ -877,12 +982,17 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         let paths = sources.clone();
         std::thread::spawn(move || {
-            let total = paths.iter().map(|path| ops_runner::tree_size(path))
+            let total = paths
+                .iter()
+                .map(|path| ops_runner::tree_size(path))
                 .fold((0, 0), |(bytes, files), (b, f)| (bytes + b, files + f));
             let _ = tx.send(total);
         });
         self.delete_size = Some(rx);
-        self.dialog = Some(Dialog::Delete { sources, total: None });
+        self.dialog = Some(Dialog::Delete {
+            sources,
+            total: None,
+        });
     }
 
     fn poll_delete_size(&mut self) {
@@ -958,7 +1068,10 @@ impl App {
         };
         // Search results are named by their relative path
         let path = PathBuf::from(&entry.path);
-        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
         let mut input = TextInput::new(&name);
         if !entry.file_type.is_dir() {
             input = input.cursor_before_extension();
@@ -989,29 +1102,34 @@ impl App {
                     let done = report.done_paths.clone();
                     if !done.is_empty() {
                         match &request {
-                            OpRequest::Copy { .. } => self.push_undo(UndoStep::Created(done.into_iter().map(|d| d.1).collect())),
+                            OpRequest::Copy { .. } => self.push_undo(UndoStep::Created(
+                                done.into_iter().map(|d| d.1).collect(),
+                            )),
                             OpRequest::Move { .. } => self.push_undo(UndoStep::Moved(done)),
-                            OpRequest::Trash { .. } => self.push_undo(UndoStep::Trashed(done.into_iter().map(|d| d.0).collect())),
+                            OpRequest::Trash { .. } => self.push_undo(UndoStep::Trashed(
+                                done.into_iter().map(|d| d.0).collect(),
+                            )),
                             OpRequest::Delete { .. } => {}
                         }
                     }
                     // A pasted cut empties the clipboard once the move is done
-                    if let (OpRequest::Move { sources, .. }, Some(FileClipboard { paths, cut: true })) =
-                        (&request, &self.clipboard)
+                    if let (
+                        OpRequest::Move { sources, .. },
+                        Some(FileClipboard { paths, cut: true }),
+                    ) = (&request, &self.clipboard)
+                        && sources == paths
                     {
-                        if sources == paths {
-                            self.set_clipboard(None);
-                        }
+                        self.set_clipboard(None);
                     }
                     self.refresh_all();
                     self.set_status(ops_panel::summarize(&request, &report));
                 }
             }
         }
-        if self.dialog.is_none() {
-            if let Some(info) = self.pending_conflict.take() {
-                self.dialog = Some(Dialog::conflict(info));
-            }
+        if self.dialog.is_none()
+            && let Some(info) = self.pending_conflict.take()
+        {
+            self.dialog = Some(Dialog::conflict(info));
         }
         if self.quit_after_ops && !self.ops.is_busy() {
             self.should_quit = true;
@@ -1020,7 +1138,11 @@ impl App {
 
     /// Keys for the path bar being edited in the active tab
     fn handle_path_bar_key(&mut self, key: KeyEvent) -> Result<()> {
-        match self.active_panel_mut().active_tab_mut().handle_path_bar_key(key) {
+        match self
+            .active_panel_mut()
+            .active_tab_mut()
+            .handle_path_bar_key(key)
+        {
             Ok(PathBarResult::Continue) => {}
             Ok(PathBarResult::Close) => self.focus = self.active_panel_focus(),
             Err(e) => self.set_status(e.to_string()),
@@ -1061,7 +1183,9 @@ impl App {
         // With a modal open only the wheel inside the help does something
         if self.dialog.is_some() || self.help.is_some() {
             self.sidebar_drag = None;
-            let inside = self.modal_area.is_some_and(|a| a.contains(Position::new(x, y)));
+            let inside = self
+                .modal_area
+                .is_some_and(|a| a.contains(Position::new(x, y)));
             if let (true, Some(help)) = (inside, self.help.as_mut()) {
                 match mouse.kind {
                     MouseEventKind::ScrollUp => help.scroll_by(-WHEEL_STEP),
@@ -1095,12 +1219,19 @@ impl App {
         if layout.left_panel.contains(position) {
             return Some((0, layout.left_panel));
         }
-        layout.right_panel.filter(|r| r.contains(position)).map(|r| (1, r))
+        layout
+            .right_panel
+            .filter(|r| r.contains(position))
+            .map(|r| (1, r))
     }
 
     /// Mutable panel by index
     fn panel_mut(&mut self, index: usize) -> Option<&mut Panel> {
-        if index == 0 { Some(&mut self.left_panel) } else { self.right_panel.as_mut() }
+        if index == 0 {
+            Some(&mut self.left_panel)
+        } else {
+            self.right_panel.as_mut()
+        }
     }
 
     /// Stop editing the path bar, if it was being edited
@@ -1124,20 +1255,24 @@ impl App {
             if sidebar.contains(position) {
                 self.leave_path_bar();
                 self.focus = FocusArea::Sidebar;
-                if let Some(path) = self.sidebar.click(sidebar, x, y) {
-                    if let Err(e) = self.navigate_to(path) {
-                        self.set_status(e.to_string());
-                    }
+                if let Some(path) = self.sidebar.click(sidebar, x, y)
+                    && let Err(e) = self.navigate_to(path)
+                {
+                    self.set_status(e.to_string());
                 }
                 return;
             }
         }
 
-        let Some((index, area)) = self.panel_at(layout, x, y) else { return };
+        let Some((index, area)) = self.panel_at(layout, x, y) else {
+            return;
+        };
         self.leave_path_bar();
         self.focus_panel(index);
         let opts = panel_render_options(self, index);
-        let Some(panel) = self.panel_mut(index) else { return };
+        let Some(panel) = self.panel_mut(index) else {
+            return;
+        };
         let areas = panel_areas(panel, area, opts);
 
         if areas.terminal.contains(position) {
@@ -1146,7 +1281,10 @@ impl App {
         }
 
         if areas.tab_bar.contains(position) {
-            if let Some(tab) = tab_at(panel.tabs.iter().map(|t| t.title.as_str()), x - areas.tab_bar.x) {
+            if let Some(tab) = tab_at(
+                panel.tabs.iter().map(|t| t.title.as_str()),
+                x - areas.tab_bar.x,
+            ) {
                 panel.active_tab_index = tab;
             }
             return;
@@ -1176,9 +1314,9 @@ impl App {
             };
             tab.select_index(row);
             let now = std::time::Instant::now();
-            let double = self
-                .last_click
-                .is_some_and(|(at, p, r)| (p, r) == (index, row) && now.duration_since(at) <= DOUBLE_CLICK_TIME);
+            let double = self.last_click.is_some_and(|(at, p, r)| {
+                (p, r) == (index, row) && now.duration_since(at) <= DOUBLE_CLICK_TIME
+            });
             if double {
                 self.last_click = None;
                 if let Err(e) = self.active_panel_mut().active_tab_mut().open_selected() {
@@ -1192,12 +1330,15 @@ impl App {
 
     /// Wheel over the sidebar or a panel moves its cursor without changing focus
     fn handle_wheel(&mut self, layout: &LayoutResult, x: u16, y: u16, delta: isize) {
-        if layout.sidebar.is_some_and(|s| s.contains(Position::new(x, y))) {
+        if layout
+            .sidebar
+            .is_some_and(|s| s.contains(Position::new(x, y)))
+        {
             self.sidebar.move_selection(delta);
-        } else if let Some((index, _)) = self.panel_at(layout, x, y) {
-            if let Some(panel) = self.panel_mut(index) {
-                panel.active_tab_mut().move_selection(delta);
-            }
+        } else if let Some((index, _)) = self.panel_at(layout, x, y)
+            && let Some(panel) = self.panel_mut(index)
+        {
+            panel.active_tab_mut().move_selection(delta);
         }
     }
 
@@ -1210,7 +1351,9 @@ impl App {
     /// Re-read the active panel's directory
     pub fn refresh_active_panel(&mut self) -> Result<()> {
         let show_hidden = self.show_hidden;
-        self.active_panel_mut().active_tab_mut().refresh(show_hidden)
+        self.active_panel_mut()
+            .active_tab_mut()
+            .refresh(show_hidden)
     }
 
     /// Navigate to a path in the active panel
@@ -1255,11 +1398,11 @@ impl App {
 
     /// Clear status message once it has expired
     pub fn update_status(&mut self) {
-        if let Some(ts) = self.status_timestamp {
-            if ts.elapsed() > self.status_duration {
-                self.status_message = None;
-                self.status_timestamp = None;
-            }
+        if let Some(ts) = self.status_timestamp
+            && ts.elapsed() > self.status_duration
+        {
+            self.status_message = None;
+            self.status_timestamp = None;
         }
     }
 
@@ -1267,7 +1410,9 @@ impl App {
     fn sync_terminals(&mut self) {
         let config = self.config.terminal.clone();
         for index in 0..2 {
-            let Some(panel) = self.panel_mut(index) else { continue };
+            let Some(panel) = self.panel_mut(index) else {
+                continue;
+            };
             match panel.sync_terminal(&config) {
                 Ok(Some(path)) => self.set_status(format!(
                     "No se pudo sincronizar la terminal con {}",
@@ -1286,8 +1431,14 @@ impl App {
         self.poll_operations();
         self.update_status();
         for index in 0..2 {
-            let Some(panel) = self.panel_mut(index) else { continue };
-            if panel.terminal.as_mut().is_some_and(EmbeddedTerminal::has_exited) {
+            let Some(panel) = self.panel_mut(index) else {
+                continue;
+            };
+            if panel
+                .terminal
+                .as_mut()
+                .is_some_and(EmbeddedTerminal::has_exited)
+            {
                 panel.terminal = None;
                 panel.terminal_visible = false;
                 panel.shell_cwd = None;
@@ -1324,17 +1475,26 @@ impl App {
 /// "«nombre»" for one path, "N elementos" for several
 pub(crate) fn describe_targets(paths: &[PathBuf]) -> String {
     match paths {
-        [one] => format!("«{}»", one.file_name().map(|n| n.to_string_lossy()).unwrap_or_default()),
+        [one] => format!(
+            "«{}»",
+            one.file_name()
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default()
+        ),
         _ => count_label(paths.len()),
     }
 }
 
 /// Path with `$HOME` shortened to `~`
 fn display_path(path: &std::path::Path) -> String {
-    if let Some(home) = dirs::home_dir() {
-        if let Ok(rest) = path.strip_prefix(&home) {
-            return if rest.as_os_str().is_empty() { "~".to_string() } else { format!("~/{}", rest.display()) };
-        }
+    if let Some(home) = dirs::home_dir()
+        && let Ok(rest) = path.strip_prefix(&home)
+    {
+        return if rest.as_os_str().is_empty() {
+            "~".to_string()
+        } else {
+            format!("~/{}", rest.display())
+        };
     }
     path.display().to_string()
 }
@@ -1394,21 +1554,26 @@ impl Panel {
         if self.terminal.is_none() {
             return Ok(None);
         }
-        let panel_changed = self.terminal_panel_cwd.as_ref() != Some(&self.active_tab().current_path);
+        let panel_changed =
+            self.terminal_panel_cwd.as_ref() != Some(&self.active_tab().current_path);
         if panel_changed {
             self.failed_shell_cd = None;
         }
         let mut failure = None;
-        while let Some(reported) = self.terminal.as_ref().and_then(EmbeddedTerminal::take_reported_cwd) {
+        while let Some(reported) = self
+            .terminal
+            .as_ref()
+            .and_then(EmbeddedTerminal::take_reported_cwd)
+        {
             // Every prompt completes the attempt, even when cd left the shell in its old directory.
             let pending = self.pending_shell_cd.take();
             let awaiting_cd = pending.is_some();
-            if let Some(expected) = pending {
-                if expected != reported {
-                    self.failed_shell_cd = Some(expected.clone());
-                    self.terminal_desynced = true;
-                    failure = Some(expected);
-                }
+            if let Some(expected) = pending
+                && expected != reported
+            {
+                self.failed_shell_cd = Some(expected.clone());
+                self.terminal_desynced = true;
+                failure = Some(expected);
             }
             self.shell_cwd = Some(reported.clone());
             // A pending panel navigation wins over the old prompt after a foreground job.
@@ -1426,11 +1591,15 @@ impl Panel {
         }
         let target = self.active_tab().current_path.clone();
         self.terminal_panel_cwd = Some(target.clone());
-        self.terminal_desynced = config.sync_panel_to_terminal && self.shell_cwd.as_ref() != Some(&target);
+        self.terminal_desynced =
+            config.sync_panel_to_terminal && self.shell_cwd.as_ref() != Some(&target);
         if self.failed_shell_cd.as_ref() != Some(&target) {
             self.failed_shell_cd = None;
         }
-        if self.terminal_desynced && self.pending_shell_cd.is_none() && self.failed_shell_cd.is_none() {
+        if self.terminal_desynced
+            && self.pending_shell_cd.is_none()
+            && self.failed_shell_cd.is_none()
+        {
             let terminal = self.terminal.as_mut().unwrap();
             if terminal.shell_in_foreground() {
                 terminal.sync_cd(&target)?;
@@ -1548,7 +1717,10 @@ mod tests {
         std::fs::write(dir.path().join("sub/nota.txt"), "").unwrap();
         std::fs::write(dir.path().join("a b.txt"), "").unwrap();
         let keys = KeysConfig {
-            bindings: keys.iter().map(|(a, k)| (a.to_string(), KeySpec::One(k.to_string()))).collect(),
+            bindings: keys
+                .iter()
+                .map(|(a, k)| (a.to_string(), KeySpec::One(k.to_string())))
+                .collect(),
         };
         let (keymap, warnings) = KeyMap::from_config(&keys);
         assert!(warnings.is_empty(), "{:?}", warnings);
@@ -1558,13 +1730,15 @@ mod tests {
     }
 
     fn press(app: &mut App, code: KeyCode, modifiers: KeyModifiers) {
-        app.handle_key_event(KeyEvent::new(code, modifiers)).unwrap();
+        app.handle_key_event(KeyEvent::new(code, modifiers))
+            .unwrap();
     }
 
     /// Draw on a 100×30 screen: sidebar columns 0..22, left panel 22..61
     /// (first file row y = 4), right panel 61..100
     fn draw(app: &mut App) {
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         terminal.draw(|frame| app.render(frame)).unwrap();
     }
 
@@ -1575,18 +1749,29 @@ mod tests {
         let (theme, warning) = tlacuache_tui_core::theme::Theme::load_from("claro", None);
         assert_eq!(warning, None);
         app.theme = theme;
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         terminal.draw(|frame| app.render(frame)).unwrap();
         let buffer = terminal.backend().buffer();
         let theme = &app.theme;
         // Focused left panel border, base background and no leftover fixed colors
-        assert!(buffer.content.iter().any(|c| c.symbol() == "┌" && c.fg == color(theme.border_focus())));
+        assert!(
+            buffer
+                .content
+                .iter()
+                .any(|c| c.symbol() == "┌" && c.fg == color(theme.border_focus()))
+        );
         assert_eq!(buffer[(50, 20)].bg, color(theme.background));
         assert!(buffer.content.iter().all(|c| c.fg != ratatui::style::Color::Cyan && c.bg != ratatui::style::Color::Cyan));
     }
 
     fn mouse(app: &mut App, kind: crossterm::event::MouseEventKind, column: u16, row: u16) {
-        let event = MouseEvent { kind, column, row, modifiers: KeyModifiers::NONE };
+        let event = MouseEvent {
+            kind,
+            column,
+            row,
+            modifiers: KeyModifiers::NONE,
+        };
         app.handle_mouse_event(event).unwrap();
     }
 
@@ -1648,7 +1833,9 @@ mod tests {
             .unwrap()
             .write(b"printf ok > sync-marker\r")
             .unwrap();
-        wait_for_app(app, |_| std::fs::read_to_string(&marker).ok().as_deref() == Some("ok"));
+        wait_for_app(app, |_| {
+            std::fs::read_to_string(&marker).ok().as_deref() == Some("ok")
+        });
     }
 
     #[test]
@@ -1658,9 +1845,17 @@ mod tests {
         start_sync_terminal(&mut app.left_panel, home.path());
         app.focus = FocusArea::LeftPanel;
         // A partially typed command must be discarded before injecting the cd.
-        app.left_panel.terminal.as_mut().unwrap().write(b"touch stray").unwrap();
+        app.left_panel
+            .terminal
+            .as_mut()
+            .unwrap()
+            .write(b"touch stray")
+            .unwrap();
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
-        assert_eq!(app.left_panel.active_tab().current_path, dir.path().join("sub/carpeta"));
+        assert_eq!(
+            app.left_panel.active_tab().current_path,
+            dir.path().join("sub/carpeta")
+        );
         assert_shell_directory(&mut app, &dir.path().join("sub/carpeta"));
         assert!(!dir.path().join("sub/stray").exists());
 
@@ -1698,23 +1893,32 @@ mod tests {
         let (mut app, dir) = app_with(&[]);
         let home = tempfile::tempdir().unwrap();
         start_sync_terminal(&mut app.left_panel, home.path());
-        app.left_panel.terminal.as_mut().unwrap().write(b"sleep 2\r").unwrap();
+        app.left_panel
+            .terminal
+            .as_mut()
+            .unwrap()
+            .write(b"sleep 2\r")
+            .unwrap();
         wait_for_app(&mut app, |app| {
-            !app.left_panel.terminal.as_ref().unwrap().shell_in_foreground()
+            !app.left_panel
+                .terminal
+                .as_ref()
+                .unwrap()
+                .shell_in_foreground()
         });
         let target = dir.path().join("sub/carpeta");
         app.navigate_to(target.clone()).unwrap();
         assert!(app.left_panel.terminal_desynced);
-        assert_eq!(app.left_panel.shell_cwd.as_ref(), Some(&dir.path().join("sub")));
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
+        assert_eq!(
+            app.left_panel.shell_cwd.as_ref(),
+            Some(&dir.path().join("sub"))
+        );
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(120, 40)).unwrap();
         terminal.draw(|frame| app.render(frame)).unwrap();
         let buffer = terminal.backend().buffer();
-        assert!(
-            buffer
-                .content
-                .iter()
-                .any(|cell| cell.symbol() == "↺" && cell.fg == crate::ui::theme::color(app.theme.colors.warning))
-        );
+        assert!(buffer.content.iter().any(|cell| cell.symbol() == "↺"
+            && cell.fg == crate::ui::theme::color(app.theme.colors.warning)));
         // Repeated updates must leave the cd pending while sleep owns the foreground.
         let start = std::time::Instant::now();
         while start.elapsed() < std::time::Duration::from_millis(200) {
@@ -1747,7 +1951,9 @@ mod tests {
                 .as_bytes(),
             )
             .unwrap();
-        wait_for_app(&mut app, |app| app.left_panel.active_tab().current_path == target);
+        wait_for_app(&mut app, |app| {
+            app.left_panel.active_tab().current_path == target
+        });
         assert_eq!(app.left_panel.tabs[0].current_path, dir.path().join("sub"));
         assert_eq!(app.left_panel.active_tab().history.entries().len(), 2);
         assert_eq!(app.left_panel.shell_cwd.as_ref(), Some(&target));
@@ -1756,7 +1962,10 @@ mod tests {
             app.update().unwrap();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert_eq!(std::fs::read_to_string(home.path().join("prompts")).unwrap(), "xx");
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("prompts")).unwrap(),
+            "xx"
+        );
         app.go_back().unwrap();
         assert_shell_directory(&mut app, &dir.path().join("sub"));
     }
@@ -1777,7 +1986,8 @@ mod tests {
                 format!(
                     "cd -- {}; printf done > {}\r",
                     tlacuache_tui_core::shell::Shell::Posix.quote_path(&original),
-                    tlacuache_tui_core::shell::Shell::Posix.quote_path(home.path().join("completed"))
+                    tlacuache_tui_core::shell::Shell::Posix
+                        .quote_path(home.path().join("completed"))
                 )
                 .as_bytes(),
             )
@@ -1787,7 +1997,9 @@ mod tests {
             assert!(start.elapsed() < std::time::Duration::from_secs(5));
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        wait_for_app(&mut app, |app| app.left_panel.active_tab().current_path == original);
+        wait_for_app(&mut app, |app| {
+            app.left_panel.active_tab().current_path == original
+        });
         assert_eq!(app.left_panel.shell_cwd.as_ref(), Some(&original));
     }
 
@@ -1818,15 +2030,22 @@ mod tests {
         std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o000)).unwrap();
         app.navigate_to(denied.clone()).unwrap();
         wait_for_app(&mut app, |app| {
-            app.left_panel.pending_shell_cd.is_none() && app.left_panel.shell_cwd.as_ref() == Some(&original)
+            app.left_panel.pending_shell_cd.is_none()
+                && app.left_panel.shell_cwd.as_ref() == Some(&original)
         });
         assert_eq!(app.left_panel.active_tab().current_path, denied);
         assert!(app.left_panel.terminal_desynced);
         assert_eq!(app.left_panel.failed_shell_cd.as_ref(), Some(&denied));
-        let message = format!("No se pudo sincronizar la terminal con {}", display_path(&denied));
+        let message = format!(
+            "No se pudo sincronizar la terminal con {}",
+            display_path(&denied)
+        );
         assert_eq!(app.status_message.as_ref(), Some(&message));
         // The initial prompt and the failed cd produce exactly two prompt executions.
-        assert_eq!(std::fs::read_to_string(home.path().join("prompts")).unwrap(), "xx");
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("prompts")).unwrap(),
+            "xx"
+        );
         let start = std::time::Instant::now();
         while start.elapsed() < std::time::Duration::from_millis(200) {
             app.update().unwrap();
@@ -1834,12 +2053,16 @@ mod tests {
             assert!(app.left_panel.terminal_desynced);
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
-        assert_eq!(std::fs::read_to_string(home.path().join("prompts")).unwrap(), "xx");
+        assert_eq!(
+            std::fs::read_to_string(home.path().join("prompts")).unwrap(),
+            "xx"
+        );
 
         let valid = original.join("carpeta");
         app.navigate_to(valid.clone()).unwrap();
         wait_for_app(&mut app, |app| {
-            app.left_panel.pending_shell_cd.is_none() && app.left_panel.shell_cwd.as_ref() == Some(&valid)
+            app.left_panel.pending_shell_cd.is_none()
+                && app.left_panel.shell_cwd.as_ref() == Some(&valid)
         });
         assert!(!app.left_panel.terminal_desynced);
         assert!(app.left_panel.failed_shell_cd.is_none());
@@ -1849,7 +2072,8 @@ mod tests {
         drop(restore);
         app.navigate_to(denied.clone()).unwrap();
         wait_for_app(&mut app, |app| {
-            app.left_panel.pending_shell_cd.is_none() && app.left_panel.shell_cwd.as_ref() == Some(&denied)
+            app.left_panel.pending_shell_cd.is_none()
+                && app.left_panel.shell_cwd.as_ref() == Some(&denied)
         });
         assert_shell_directory(&mut app, &denied);
     }
@@ -1878,8 +2102,13 @@ mod tests {
                 .as_bytes(),
             )
             .unwrap();
-        wait_for_app(&mut app, |app| app.left_panel.shell_cwd.as_deref() == Some(dir.path()));
-        assert_eq!(app.left_panel.active_tab().current_path, dir.path().join("sub/carpeta"));
+        wait_for_app(&mut app, |app| {
+            app.left_panel.shell_cwd.as_deref() == Some(dir.path())
+        });
+        assert_eq!(
+            app.left_panel.active_tab().current_path,
+            dir.path().join("sub/carpeta")
+        );
         app.config.terminal.sync_panel_to_terminal = true;
         app.update().unwrap();
         assert_shell_directory(&mut app, &dir.path().join("sub/carpeta"));
@@ -1912,7 +2141,10 @@ mod tests {
         wait_for_app(&mut app, |app| {
             app.right_panel.as_ref().unwrap().active_tab().current_path == target
         });
-        assert_eq!(app.left_panel.active_tab().current_path, dir.path().join("sub"));
+        assert_eq!(
+            app.left_panel.active_tab().current_path,
+            dir.path().join("sub")
+        );
         app.navigate_to(dir.path().to_path_buf()).unwrap();
         assert_shell_directory(&mut app, dir.path());
     }
@@ -1927,7 +2159,11 @@ mod tests {
         assert!(app.left_panel.terminal_visible);
         assert!(app.left_panel.terminal.is_some());
         assert_eq!(app.focus, FocusArea::Terminal);
-        press(&mut app, KeyCode::BackTab, KeyModifiers::CONTROL | KeyModifiers::SHIFT);
+        press(
+            &mut app,
+            KeyCode::BackTab,
+            KeyModifiers::CONTROL | KeyModifiers::SHIFT,
+        );
         assert_eq!(app.focus, FocusArea::LeftPanel);
         assert!(app.left_panel.terminal_visible);
         press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
@@ -1938,7 +2174,12 @@ mod tests {
         assert!(!app.left_panel.terminal_visible);
         assert!(app.left_panel.terminal.is_some());
 
-        app.left_panel.terminal.as_mut().unwrap().write(b"KEEP=retained; printf ready > ready\n").unwrap();
+        app.left_panel
+            .terminal
+            .as_mut()
+            .unwrap()
+            .write(b"KEEP=retained; printf ready > ready\n")
+            .unwrap();
         wait_for_app(&mut app, |_| dir.path().join("sub/ready").exists());
         app.left_panel.new_tab(false);
         app.navigate_to(dir.path().join("sub/carpeta")).unwrap();
@@ -1949,7 +2190,10 @@ mod tests {
         let marker = dir.path().join("sub/carpeta/retained");
         let start = std::time::Instant::now();
         while std::fs::read_to_string(&marker).ok().as_deref() != Some("retained") {
-            assert!(start.elapsed() < std::time::Duration::from_secs(5), "Shell persistence timed out");
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(5),
+                "Shell persistence timed out"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
         assert!(!dir.path().join("sub/retained").exists());
@@ -1986,7 +2230,11 @@ mod tests {
         press(&mut app, KeyCode::Char('d'), KeyModifiers::ALT);
         assert_eq!(app.focus, FocusArea::Sidebar);
         let layout = calculate_layout(&app, app.size);
-        let areas = panel_areas(&app.left_panel, layout.left_panel, panel_render_options(&app, 0));
+        let areas = panel_areas(
+            &app.left_panel,
+            layout.left_panel,
+            panel_render_options(&app, 0),
+        );
         click(&mut app, areas.terminal.x + 1, areas.terminal.y + 1);
         assert_eq!(app.active_panel_index, 0);
         assert_eq!(app.focus, FocusArea::Terminal);
@@ -2000,10 +2248,18 @@ mod tests {
         app.config.terminal.shell = "/bin/sh".to_string();
         draw(&mut app);
         press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
-        app.left_panel.terminal.as_mut().unwrap().write(b"exit\n").unwrap();
+        app.left_panel
+            .terminal
+            .as_mut()
+            .unwrap()
+            .write(b"exit\n")
+            .unwrap();
         let start = std::time::Instant::now();
         while app.left_panel.terminal.is_some() {
-            assert!(start.elapsed() < std::time::Duration::from_secs(5), "Shell exit timed out");
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(5),
+                "Shell exit timed out"
+            );
             app.update().unwrap();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -2017,7 +2273,10 @@ mod tests {
         let marker = dir.path().join("sub/carpeta/marker");
         let start = std::time::Instant::now();
         while !marker.exists() {
-            assert!(start.elapsed() < std::time::Duration::from_secs(5), "Paste timed out");
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(5),
+                "Paste timed out"
+            );
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
     }
@@ -2025,17 +2284,29 @@ mod tests {
     #[test]
     fn terminal_spawn_failure_leaves_the_panel_usable() {
         let (mut app, dir) = app_with(&[]);
-        app.config.terminal.shell = dir.path().join("missing-shell").to_string_lossy().into_owned();
+        app.config.terminal.shell = dir
+            .path()
+            .join("missing-shell")
+            .to_string_lossy()
+            .into_owned();
         press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
         assert!(!app.left_panel.terminal_visible);
         assert!(app.left_panel.terminal.is_none());
         assert_eq!(app.focus, FocusArea::LeftPanel);
-        assert!(app.status_message.as_ref().unwrap().starts_with("No se pudo abrir la terminal:"));
+        assert!(
+            app.status_message
+                .as_ref()
+                .unwrap()
+                .starts_with("No se pudo abrir la terminal:")
+        );
     }
 
     #[test]
     fn terminal_focus_shortcuts_can_be_remapped() {
-        let (mut app, _dir) = app_with(&[("toggle_terminal", "Ctrl+F4"), ("leave_terminal", "Ctrl+F5")]);
+        let (mut app, _dir) = app_with(&[
+            ("toggle_terminal", "Ctrl+F4"),
+            ("leave_terminal", "Ctrl+F5"),
+        ]);
         app.config.terminal.shell = "/bin/sh".to_string();
         press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
         assert!(app.left_panel.terminal.is_none());
@@ -2051,12 +2322,20 @@ mod tests {
         let (mut app, _dir) = app_with(&[]);
         app.config.terminal.shell = "/bin/sh".to_string();
         press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
-        app.left_panel.terminal.as_mut().unwrap().write(b"exit\n").unwrap();
+        app.left_panel
+            .terminal
+            .as_mut()
+            .unwrap()
+            .write(b"exit\n")
+            .unwrap();
         press(&mut app, KeyCode::Char('r'), KeyModifiers::ALT);
         press(&mut app, KeyCode::F(4), KeyModifiers::NONE);
         let start = std::time::Instant::now();
         while app.left_panel.terminal.is_some() {
-            assert!(start.elapsed() < std::time::Duration::from_secs(5), "Shell exit timed out");
+            assert!(
+                start.elapsed() < std::time::Duration::from_secs(5),
+                "Shell exit timed out"
+            );
             app.update().unwrap();
             std::thread::sleep(std::time::Duration::from_millis(10));
         }
@@ -2066,7 +2345,8 @@ mod tests {
         assert!(app.right_panel.as_ref().unwrap().terminal_visible);
         // Very small windows must not panic while dividing space for a visible terminal.
         for (width, height) in [(0, 0), (1, 1), (10, 5)] {
-            let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
+            let mut terminal =
+                ratatui::Terminal::new(ratatui::backend::TestBackend::new(width, height)).unwrap();
             terminal.draw(|frame| app.render(frame)).unwrap();
         }
     }
@@ -2078,21 +2358,39 @@ mod tests {
             app.config.general.confirm_trash = confirm_trash;
             let path = dir.path().join("sub/nota.txt");
             std::fs::write(&path, "abc").unwrap();
-            app.active_panel_mut().active_tab_mut().select_name("nota.txt");
+            app.active_panel_mut()
+                .active_tab_mut()
+                .select_name("nota.txt");
             for code in [KeyCode::Enter, KeyCode::Esc, KeyCode::Char('n')] {
                 press(&mut app, KeyCode::Delete, KeyModifiers::SHIFT);
-                assert!(matches!(app.dialog, Some(Dialog::Delete { total: None, .. })));
+                assert!(matches!(
+                    app.dialog,
+                    Some(Dialog::Delete { total: None, .. })
+                ));
                 assert!(!app.ops.is_busy());
                 press(&mut app, code, KeyModifiers::NONE);
                 assert!(app.dialog.is_none());
                 assert!(path.exists());
             }
             press(&mut app, KeyCode::Delete, KeyModifiers::SHIFT);
-            wait_for_app(&mut app, |app| matches!(app.dialog, Some(Dialog::Delete { total: Some((3, 1)), .. })));
+            wait_for_app(&mut app, |app| {
+                matches!(
+                    app.dialog,
+                    Some(Dialog::Delete {
+                        total: Some((3, 1)),
+                        ..
+                    })
+                )
+            });
             press(&mut app, KeyCode::Char('s'), KeyModifiers::NONE);
             wait_for_app(&mut app, |app| !app.ops.is_busy());
             assert!(!path.exists());
-            assert!(!app.active_panel().active_tab().operation_targets().contains(&path));
+            assert!(
+                !app.active_panel()
+                    .active_tab()
+                    .operation_targets()
+                    .contains(&path)
+            );
             assert_eq!(app.status_message.as_deref(), Some("Borrados: 1 elemento"));
         }
     }
@@ -2140,7 +2438,10 @@ mod tests {
         let tab = app.active_panel_mut().active_tab_mut();
         assert_eq!(tab.selected_entry().unwrap().name, "01-nota");
         assert!(!tab.clear_marks());
-        assert_eq!(app.status_message.as_deref(), Some("2 entradas renombradas"));
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("2 entradas renombradas")
+        );
     }
 
     #[test]
@@ -2153,7 +2454,10 @@ mod tests {
         tab.toggle_mark();
         assert_eq!(tab.operation_targets().len(), 2);
         press(&mut app, KeyCode::Delete, KeyModifiers::SHIFT);
-        assert!(matches!(app.dialog, Some(Dialog::Delete { total: None, .. })));
+        assert!(matches!(
+            app.dialog,
+            Some(Dialog::Delete { total: None, .. })
+        ));
         press(&mut app, KeyCode::Char('S'), KeyModifiers::SHIFT);
         assert!(app.dialog.is_none());
         assert!(!app.active_panel_mut().active_tab_mut().clear_marks());
@@ -2165,23 +2469,40 @@ mod tests {
     #[test]
     fn delete_size_updates_only_the_current_confirmation() {
         let (mut app, _dir) = app_with(&[]);
-        app.active_panel_mut().active_tab_mut().select_name("nota.txt");
+        app.active_panel_mut()
+            .active_tab_mut()
+            .select_name("nota.txt");
         press(&mut app, KeyCode::Delete, KeyModifiers::SHIFT);
         // Hold the result to exercise a pending calculation without timing assumptions.
         let old_result = app.delete_size.take().unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         app.delete_size = Some(rx);
         app.update().unwrap();
-        assert!(matches!(app.dialog, Some(Dialog::Delete { total: None, .. })));
+        assert!(matches!(
+            app.dialog,
+            Some(Dialog::Delete { total: None, .. })
+        ));
         press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
         press(&mut app, KeyCode::Delete, KeyModifiers::SHIFT);
         assert!(tx.send((999, 999)).is_err());
-        wait_for_app(&mut app, |app| matches!(app.dialog, Some(Dialog::Delete { total: Some((0, 1)), .. })));
+        wait_for_app(&mut app, |app| {
+            matches!(
+                app.dialog,
+                Some(Dialog::Delete {
+                    total: Some((0, 1)),
+                    ..
+                })
+            )
+        });
         drop(old_result);
     }
 
     fn search_running(app: &App) -> bool {
-        app.active_panel().active_tab().search.as_ref().is_some_and(|s| s.is_running())
+        app.active_panel()
+            .active_tab()
+            .search
+            .as_ref()
+            .is_some_and(|s| s.is_running())
     }
 
     #[test]
@@ -2202,14 +2523,23 @@ mod tests {
         assert_eq!(app.active_panel().tabs.len(), 2);
         assert_eq!(app.active_panel().active_tab().title, "Buscar: nota");
         wait_for_app(&mut app, |app| !search_running(app));
-        let names: Vec<_> = app.active_panel().active_tab().files.iter().map(|e| e.name.clone()).collect();
+        let names: Vec<_> = app
+            .active_panel()
+            .active_tab()
+            .files
+            .iter()
+            .map(|e| e.name.clone())
+            .collect();
         assert_eq!(names, ["carpeta/Nóta2.txt", "nota.txt"]);
 
         // F5 copies marked results from two folders
         if !app.dual_pane {
             app.run_action(Action::ToggleDualPane).unwrap();
         }
-        app.inactive_panel_mut().unwrap().navigate_to(root.clone()).unwrap();
+        app.inactive_panel_mut()
+            .unwrap()
+            .navigate_to(root.clone())
+            .unwrap();
         app.run_action(Action::SelectAll).unwrap();
         app.run_action(Action::CopyToPanel).unwrap();
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
@@ -2238,11 +2568,26 @@ mod tests {
     #[test]
     fn new_file_shortcut_creates_and_selects_empty_file() {
         let (mut app, dir) = app_with(&[]);
-        press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL | KeyModifiers::ALT);
+        press(
+            &mut app,
+            KeyCode::Char('n'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        );
         match app.dialog.as_ref().unwrap() {
-            Dialog::Input { title, prompt, purpose, .. } => {
+            Dialog::Input {
+                title,
+                prompt,
+                purpose,
+                ..
+            } => {
                 assert_eq!(title, "Nuevo archivo");
-                assert_eq!(prompt, &format!("Nombre del nuevo archivo en {}", display_path(&dir.path().join("sub"))));
+                assert_eq!(
+                    prompt,
+                    &format!(
+                        "Nombre del nuevo archivo en {}",
+                        display_path(&dir.path().join("sub"))
+                    )
+                );
                 assert_eq!(purpose, &InputPurpose::NewFile(dir.path().join("sub")));
             }
             _ => panic!("expected a text input dialog"),
@@ -2254,14 +2599,25 @@ mod tests {
         assert!(app.dialog.is_none());
         let path = dir.path().join("sub/notas.txt");
         assert_eq!(std::fs::metadata(path).unwrap().len(), 0);
-        assert_eq!(app.active_panel().active_tab().selected_entry().unwrap().name, "notas.txt");
+        assert_eq!(
+            app.active_panel()
+                .active_tab()
+                .selected_entry()
+                .unwrap()
+                .name,
+            "notas.txt"
+        );
     }
 
     #[test]
     fn new_file_errors_keep_dialog_open_for_correction() {
         for name in ["", ".", "..", "x/y", "nota.txt", "carpeta"] {
             let (mut app, dir) = app_with(&[]);
-            press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL | KeyModifiers::ALT);
+            press(
+                &mut app,
+                KeyCode::Char('n'),
+                KeyModifiers::CONTROL | KeyModifiers::ALT,
+            );
             for c in name.chars() {
                 press(&mut app, KeyCode::Char(c), KeyModifiers::NONE);
             }
@@ -2327,14 +2683,26 @@ mod tests {
         let (mut app, _dir) = app_with(&[]);
         app.set_size(Rect::new(0, 0, 100, 30));
         assert_eq!(app.sidebar_width, 22);
-        press(&mut app, KeyCode::Right, KeyModifiers::ALT | KeyModifiers::SHIFT);
+        press(
+            &mut app,
+            KeyCode::Right,
+            KeyModifiers::ALT | KeyModifiers::SHIFT,
+        );
         assert_eq!(app.sidebar_width, 24);
         for _ in 0..40 {
-            press(&mut app, KeyCode::Right, KeyModifiers::ALT | KeyModifiers::SHIFT);
+            press(
+                &mut app,
+                KeyCode::Right,
+                KeyModifiers::ALT | KeyModifiers::SHIFT,
+            );
         }
         assert_eq!(app.sidebar_width, 50);
         for _ in 0..40 {
-            press(&mut app, KeyCode::Left, KeyModifiers::ALT | KeyModifiers::SHIFT);
+            press(
+                &mut app,
+                KeyCode::Left,
+                KeyModifiers::ALT | KeyModifiers::SHIFT,
+            );
         }
         assert_eq!(app.sidebar_width, SIDEBAR_MIN_WIDTH);
     }
@@ -2376,7 +2744,12 @@ mod tests {
     fn write_config(path: &std::path::Path, text: &str, seconds_ahead: u64) {
         std::fs::write(path, text).unwrap();
         let later = std::time::SystemTime::now() + std::time::Duration::from_secs(seconds_ahead);
-        std::fs::File::options().write(true).open(path).unwrap().set_modified(later).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(path)
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
     }
 
     fn check_config(app: &mut App) {
@@ -2392,9 +2765,16 @@ mod tests {
         write_config(&path, "", 1);
         app.watch_config(path.clone());
 
-        write_config(&path, "[keys]\nnew_tab = \"Ctrl+N\"\n[theme]\nname = \"claro\"\n", 2);
+        write_config(
+            &path,
+            "[keys]\nnew_tab = \"Ctrl+N\"\n[theme]\nname = \"claro\"\n",
+            2,
+        );
         check_config(&mut app);
-        assert_eq!(app.status_message.as_deref(), Some("Configuración recargada"));
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Configuración recargada")
+        );
         assert_eq!(app.theme.name, "claro");
         press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
         assert_eq!(app.left_panel.tabs.len(), 2);
@@ -2402,7 +2782,12 @@ mod tests {
         // A broken file keeps everything as it was
         write_config(&path, "[keys\n", 3);
         check_config(&mut app);
-        assert!(app.status_message.as_deref().unwrap().contains("se conserva la configuración anterior"));
+        assert!(
+            app.status_message
+                .as_deref()
+                .unwrap()
+                .contains("se conserva la configuración anterior")
+        );
         assert_eq!(app.theme.name, "claro");
         press(&mut app, KeyCode::Char('n'), KeyModifiers::CONTROL);
         assert_eq!(app.left_panel.tabs.len(), 3);
@@ -2441,7 +2826,9 @@ mod tests {
         assert_eq!(app.status_message.as_deref(), Some("Nada que deshacer"));
 
         // Rename nota.txt → otra.txt with F2
-        app.active_panel_mut().active_tab_mut().select_name("nota.txt");
+        app.active_panel_mut()
+            .active_tab_mut()
+            .select_name("nota.txt");
         press(&mut app, KeyCode::F(2), KeyModifiers::NONE);
         press(&mut app, KeyCode::Char('u'), KeyModifiers::CONTROL);
         for c in "otra".chars() {
@@ -2451,7 +2838,10 @@ mod tests {
         assert!(dir.path().join("sub/otra.txt").exists());
 
         // Then move it to the parent folder through the queue
-        app.ops.enqueue(OpRequest::Move { sources: vec![dir.path().join("sub/otra.txt")], dest_dir: dir.path().to_path_buf() });
+        app.ops.enqueue(OpRequest::Move {
+            sources: vec![dir.path().join("sub/otra.txt")],
+            dest_dir: dir.path().to_path_buf(),
+        });
         let start = std::time::Instant::now();
         while app.ops.is_busy() || app.undo.len() < 2 {
             assert!(start.elapsed() < std::time::Duration::from_secs(5));
@@ -2461,39 +2851,78 @@ mod tests {
         assert!(dir.path().join("otra.txt").exists());
 
         press(&mut app, KeyCode::Char('z'), KeyModifiers::CONTROL);
-        assert!(dir.path().join("sub/otra.txt").exists(), "{:?}", app.status_message);
-        assert!(app.status_message.as_deref().unwrap().starts_with("Deshecho: mover"));
+        assert!(
+            dir.path().join("sub/otra.txt").exists(),
+            "{:?}",
+            app.status_message
+        );
+        assert!(
+            app.status_message
+                .as_deref()
+                .unwrap()
+                .starts_with("Deshecho: mover")
+        );
         press(&mut app, KeyCode::Char('z'), KeyModifiers::CONTROL);
         assert!(dir.path().join("sub/nota.txt").exists());
-        assert_eq!(app.status_message.as_deref(), Some("Deshecho: renombrar «otra.txt» → «nota.txt»"));
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("Deshecho: renombrar «otra.txt» → «nota.txt»")
+        );
     }
 
     #[test]
     fn enter_on_a_file_opens_it_and_invert_flips_the_marks() {
         let (mut app, dir) = app_with(&[]);
-        app.active_panel_mut().active_tab_mut().select_name("nota.txt");
+        app.active_panel_mut()
+            .active_tab_mut()
+            .select_name("nota.txt");
         press(&mut app, KeyCode::Enter, KeyModifiers::NONE);
         let expected = format!("xdg-open {}", dir.path().join("sub/nota.txt").display());
         crate::launch::LAUNCHED.with(|l| assert_eq!(l.borrow().last(), Some(&expected)));
-        assert_eq!(app.active_panel().active_tab().current_path, dir.path().join("sub"));
+        assert_eq!(
+            app.active_panel().active_tab().current_path,
+            dir.path().join("sub")
+        );
 
         // carpeta marked → invert → only nota.txt marked
         let tab = app.active_panel_mut().active_tab_mut();
         tab.select_name("carpeta");
         tab.toggle_mark();
         press(&mut app, KeyCode::Char('i'), KeyModifiers::ALT);
-        let marked: Vec<String> = app.active_panel().active_tab().marked.iter().cloned().collect();
-        assert_eq!(marked, [dir.path().join("sub/nota.txt").to_string_lossy().to_string()]);
+        let marked: Vec<String> = app
+            .active_panel()
+            .active_tab()
+            .marked
+            .iter()
+            .cloned()
+            .collect();
+        assert_eq!(
+            marked,
+            [dir.path()
+                .join("sub/nota.txt")
+                .to_string_lossy()
+                .to_string()]
+        );
     }
 
     #[test]
     fn ctrl_alt_t_opens_a_terminal_in_the_panel_folder() {
         let (mut app, _dir) = app_with(&[]);
         let before = crate::launch::LAUNCHED.with(|l| l.borrow().len());
-        press(&mut app, KeyCode::Char('t'), KeyModifiers::CONTROL | KeyModifiers::ALT);
+        press(
+            &mut app,
+            KeyCode::Char('t'),
+            KeyModifiers::CONTROL | KeyModifiers::ALT,
+        );
         let after = crate::launch::LAUNCHED.with(|l| l.borrow().len());
         // Either an emulator was "launched" or none is installed and the status says so
-        assert!(after == before + 1 || app.status_message.as_deref().is_some_and(|m| m.contains("emulador")));
+        assert!(
+            after == before + 1
+                || app
+                    .status_message
+                    .as_deref()
+                    .is_some_and(|m| m.contains("emulador"))
+        );
     }
 
     #[test]
@@ -2513,20 +2942,43 @@ mod tests {
         // Left panel 22..61: one ancestor column (23..39) and the current folder (39..60),
         // with entries from y = 3 (no header): carpeta, nota.txt
         click(&mut app, 45, 4);
-        assert_eq!(app.active_panel().active_tab().selected_entry().unwrap().name, "nota.txt");
+        assert_eq!(
+            app.active_panel()
+                .active_tab()
+                .selected_entry()
+                .unwrap()
+                .name,
+            "nota.txt"
+        );
         click(&mut app, 45, 3);
         click(&mut app, 45, 3);
-        assert_eq!(app.active_panel().active_tab().current_path, dir.path().join("sub/carpeta"));
+        assert_eq!(
+            app.active_panel().active_tab().current_path,
+            dir.path().join("sub/carpeta")
+        );
         // Clicking an ancestor column opens that folder
         draw(&mut app);
         click(&mut app, 25, 3);
-        assert_eq!(app.active_panel().active_tab().current_path, dir.path().join("sub"));
+        assert_eq!(
+            app.active_panel().active_tab().current_path,
+            dir.path().join("sub")
+        );
         // ← goes up keeping the folder selected, → enters it
         press(&mut app, KeyCode::Left, KeyModifiers::NONE);
         assert_eq!(app.active_panel().active_tab().current_path, dir.path());
-        assert_eq!(app.active_panel().active_tab().selected_entry().unwrap().name, "sub");
+        assert_eq!(
+            app.active_panel()
+                .active_tab()
+                .selected_entry()
+                .unwrap()
+                .name,
+            "sub"
+        );
         press(&mut app, KeyCode::Right, KeyModifiers::NONE);
-        assert_eq!(app.active_panel().active_tab().current_path, dir.path().join("sub"));
+        assert_eq!(
+            app.active_panel().active_tab().current_path,
+            dir.path().join("sub")
+        );
     }
 
     #[test]
@@ -2546,12 +2998,22 @@ mod tests {
         press(&mut app, KeyCode::Left, KeyModifiers::NONE);
         assert_eq!(app.active_panel().active_tab().selected_index, 2);
         press(&mut app, KeyCode::Down, KeyModifiers::NONE);
-        assert_eq!(app.active_panel().active_tab().selected_entry().unwrap().name, "nota.txt");
+        assert_eq!(
+            app.active_panel()
+                .active_tab()
+                .selected_entry()
+                .unwrap()
+                .name,
+            "nota.txt"
+        );
         // Double click on the folder cell opens it
         draw(&mut app);
         click(&mut app, 24, 3);
         click(&mut app, 24, 3);
-        assert_eq!(app.active_panel().active_tab().current_path, dir.path().join("sub/carpeta"));
+        assert_eq!(
+            app.active_panel().active_tab().current_path,
+            dir.path().join("sub/carpeta")
+        );
     }
 
     #[test]
@@ -2568,16 +3030,25 @@ mod tests {
         click(&mut app, 30, 4);
         assert_eq!(app.focus, FocusArea::LeftPanel);
         assert_eq!(app.active_panel().active_tab().selected_index, 0);
-        assert_eq!(app.active_panel().active_tab().current_path, dir.path().join("sub"));
+        assert_eq!(
+            app.active_panel().active_tab().current_path,
+            dir.path().join("sub")
+        );
         // Second click on the same row: open the folder
         click(&mut app, 30, 4);
-        assert_eq!(app.active_panel().active_tab().current_path, dir.path().join("sub/carpeta"));
+        assert_eq!(
+            app.active_panel().active_tab().current_path,
+            dir.path().join("sub/carpeta")
+        );
         // Clicks on the header row or below the entries do nothing
         app.go_back().unwrap();
         draw(&mut app);
         click(&mut app, 30, 3);
         click(&mut app, 30, 12);
-        assert_eq!(app.active_panel().active_tab().current_path, dir.path().join("sub"));
+        assert_eq!(
+            app.active_panel().active_tab().current_path,
+            dir.path().join("sub")
+        );
     }
 
     #[test]
@@ -2602,9 +3073,23 @@ mod tests {
         draw(&mut app);
         mouse(&mut app, MouseEventKind::ScrollDown, 70, 10);
         assert_eq!(app.focus, FocusArea::LeftPanel);
-        assert_eq!(app.right_panel.as_ref().unwrap().active_tab().selected_index, 1);
+        assert_eq!(
+            app.right_panel
+                .as_ref()
+                .unwrap()
+                .active_tab()
+                .selected_index,
+            1
+        );
         mouse(&mut app, MouseEventKind::ScrollUp, 70, 10);
-        assert_eq!(app.right_panel.as_ref().unwrap().active_tab().selected_index, 0);
+        assert_eq!(
+            app.right_panel
+                .as_ref()
+                .unwrap()
+                .active_tab()
+                .selected_index,
+            0
+        );
     }
 
     #[test]
@@ -2658,7 +3143,14 @@ mod tests {
         click(&mut app, 30, 5);
         mouse(&mut app, MouseEventKind::ScrollDown, 98, 28);
         assert_eq!(app.focus, FocusArea::LeftPanel);
-        assert_eq!(app.right_panel.as_ref().unwrap().active_tab().selected_index, 0);
+        assert_eq!(
+            app.right_panel
+                .as_ref()
+                .unwrap()
+                .active_tab()
+                .selected_index,
+            0
+        );
         assert!(app.help.is_some());
 
         press(&mut app, KeyCode::Esc, KeyModifiers::NONE);
@@ -2671,15 +3163,23 @@ mod tests {
         let (mut app, dir) = app_with(&[]);
         let sub = dir.path().join("sub");
         std::fs::write(sub.join("nota.txt"), "abc").unwrap();
-        app.active_panel_mut().active_tab_mut().select_name("nota.txt");
+        app.active_panel_mut()
+            .active_tab_mut()
+            .select_name("nota.txt");
         press(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
-        assert_eq!(app.status_message.as_deref(), Some("1 elemento copiado al portapapeles"));
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("1 elemento copiado al portapapeles")
+        );
         assert!(app.cut_paths.is_empty());
 
         app.navigate_to(sub.join("carpeta")).unwrap();
         press(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
         wait_for_app(&mut app, |app| !app.ops.is_busy());
-        assert_eq!(std::fs::read_to_string(sub.join("carpeta/nota.txt")).unwrap(), "abc");
+        assert_eq!(
+            std::fs::read_to_string(sub.join("carpeta/nota.txt")).unwrap(),
+            "abc"
+        );
         assert!(sub.join("nota.txt").exists());
         assert!(app.clipboard.is_some(), "a copy can be pasted again");
 
@@ -2688,7 +3188,10 @@ mod tests {
         press(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
         wait_for_app(&mut app, |app| !app.ops.is_busy());
         assert!(app.dialog.is_none());
-        assert_eq!(std::fs::read_to_string(sub.join("nota (2).txt")).unwrap(), "abc");
+        assert_eq!(
+            std::fs::read_to_string(sub.join("nota (2).txt")).unwrap(),
+            "abc"
+        );
     }
 
     #[test]
@@ -2702,13 +3205,19 @@ mod tests {
         tab.select_name("carpeta");
         tab.toggle_mark();
         press(&mut app, KeyCode::Char('x'), KeyModifiers::CONTROL);
-        assert_eq!(app.status_message.as_deref(), Some("2 elementos cortados al portapapeles"));
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("2 elementos cortados al portapapeles")
+        );
         assert!(!app.active_panel_mut().active_tab_mut().clear_marks());
         assert_eq!(app.cut_paths.len(), 2);
 
         // The cut entry off the cursor is drawn dimmed
-        app.active_panel_mut().active_tab_mut().select_name("carpeta");
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
+        app.active_panel_mut()
+            .active_tab_mut()
+            .select_name("carpeta");
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(100, 30)).unwrap();
         terminal.draw(|frame| app.render(frame)).unwrap();
         let cells = &terminal.backend().buffer().content;
         let start = cells
@@ -2719,12 +3228,17 @@ mod tests {
 
         // Same folder: nothing to do
         press(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
-        assert_eq!(app.status_message.as_deref(), Some("El destino es la misma carpeta"));
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("El destino es la misma carpeta")
+        );
         assert!(!app.ops.is_busy());
 
         app.navigate_to(dir.path().to_path_buf()).unwrap();
         press(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
-        wait_for_app(&mut app, |app| !app.ops.is_busy() && app.clipboard.is_none());
+        wait_for_app(&mut app, |app| {
+            !app.ops.is_busy() && app.clipboard.is_none()
+        });
         assert!(dir.path().join("nota.txt").exists() && dir.path().join("carpeta").is_dir());
         assert!(!sub.join("nota.txt").exists() && !sub.join("carpeta").exists());
         assert!(app.cut_paths.is_empty());
@@ -2734,11 +3248,16 @@ mod tests {
     fn clipboard_empty_paste_and_terminal_keeps_ctrl_keys() {
         let (mut app, _dir) = app_with(&[]);
         press(&mut app, KeyCode::Char('v'), KeyModifiers::CONTROL);
-        assert_eq!(app.status_message.as_deref(), Some("El portapapeles está vacío"));
+        assert_eq!(
+            app.status_message.as_deref(),
+            Some("El portapapeles está vacío")
+        );
         assert!(!app.ops.is_busy());
 
         // With the embedded terminal focused Ctrl+C belongs to the shell
-        app.active_panel_mut().active_tab_mut().select_name("nota.txt");
+        app.active_panel_mut()
+            .active_tab_mut()
+            .select_name("nota.txt");
         app.focus = FocusArea::Terminal;
         press(&mut app, KeyCode::Char('c'), KeyModifiers::CONTROL);
         assert!(app.clipboard.is_none());

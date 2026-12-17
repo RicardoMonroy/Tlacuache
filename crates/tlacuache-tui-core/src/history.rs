@@ -1,6 +1,5 @@
 //! Back/forward history per tab
 
-use super::entry::FileEntry;
 use std::path::PathBuf;
 
 /// History entry representing a visited directory
@@ -126,7 +125,10 @@ mod tests {
         assert!(!history.can_go_forward());
 
         history.push(PathBuf::from("/home/user/docs"), None);
-        assert_eq!(history.current_path(), Some(&PathBuf::from("/home/user/docs")));
+        assert_eq!(
+            history.current_path(),
+            Some(&PathBuf::from("/home/user/docs"))
+        );
 
         history.go_back();
         assert_eq!(history.current_path(), Some(&PathBuf::from("/home/user")));
@@ -147,6 +149,9 @@ mod tests {
         history.push(PathBuf::from("/home/user/downloads"), None); // should truncate /home/user/docs
 
         assert_eq!(history.entries.len(), 3);
-        assert_eq!(history.entries[2].path, PathBuf::from("/home/user/downloads"));
+        assert_eq!(
+            history.entries[2].path,
+            PathBuf::from("/home/user/downloads")
+        );
     }
 }

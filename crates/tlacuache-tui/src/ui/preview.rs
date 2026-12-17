@@ -2,28 +2,28 @@
 //! and renders text with syntax highlighting.
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::ui::tab_page::count_label;
+use crate::ui::theme::fg;
 use ratatui::{
+    Frame,
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span},
     widgets::{Paragraph, Wrap},
-    Frame,
 };
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{Theme, ThemeSet};
 use syntect::parsing::SyntaxSet;
-use crate::ui::tab_page::count_label;
-use crate::ui::theme::fg;
-use tlacuache_tui_core::theme::Theme as UiTheme;
 use tlacuache_tui_core::entry::FileType;
 use tlacuache_tui_core::fs::format_bytes;
 use tlacuache_tui_core::preview::text::sanitize_line;
-use tlacuache_tui_core::preview::{load_preview, PreviewContent};
+use tlacuache_tui_core::preview::{PreviewContent, load_preview};
+use tlacuache_tui_core::theme::Theme as UiTheme;
 
 /// Wait this long after the selection changes before loading
 const DEBOUNCE: Duration = Duration::from_millis(120);
@@ -45,15 +45,26 @@ fn syntax_set() -> &'static SyntaxSet {
 fn syntax_theme(dark: bool) -> &'static Theme {
     static DARK: OnceLock<Theme> = OnceLock::new();
     static LIGHT: OnceLock<Theme> = OnceLock::new();
-    let (cell, name) = if dark { (&DARK, SYNTAX_THEME) } else { (&LIGHT, SYNTAX_THEME_LIGHT) };
-    cell.get_or_init(|| ThemeSet::load_defaults().themes.remove(name).unwrap_or_default())
+    let (cell, name) = if dark {
+        (&DARK, SYNTAX_THEME)
+    } else {
+        (&LIGHT, SYNTAX_THEME_LIGHT)
+    };
+    cell.get_or_init(|| {
+        ThemeSet::load_defaults()
+            .themes
+            .remove(name)
+            .unwrap_or_default()
+    })
 }
 
 /// Whether the UI theme's background is dark (the terminal default counts as dark)
 pub(crate) fn is_dark(theme: &UiTheme) -> bool {
     use tlacuache_tui_core::theme::ThemeColor;
     match theme.background {
-        ThemeColor::Rgb(r, g, b) => (0.2126 * r as f64 + 0.7152 * g as f64 + 0.0722 * b as f64) < 128.0,
+        ThemeColor::Rgb(r, g, b) => {
+            (0.2126 * r as f64 + 0.7152 * g as f64 + 0.0722 * b as f64) < 128.0
+        }
         ThemeColor::Ansi(n) => !matches!(n, 7 | 15),
         ThemeColor::Reset => true,
     }
@@ -127,8 +138,18 @@ impl PreviewPane {
     }
 
     /// Set the selected entry, poll the background load and start a new one when due
-    fn update(&mut self, path: Option<&Path>, show_hidden: bool, max_bytes: usize, theme: &UiTheme) {
-        let target = path.map(|p| Target { path: p.to_path_buf(), show_hidden, theme: theme.name.clone() });
+    fn update(
+        &mut self,
+        path: Option<&Path>,
+        show_hidden: bool,
+        max_bytes: usize,
+        theme: &UiTheme,
+    ) {
+        let target = path.map(|p| Target {
+            path: p.to_path_buf(),
+            show_hidden,
+            theme: theme.name.clone(),
+        });
         if target != self.target {
             self.target = target;
             self.changed_at = Instant::now();
@@ -155,31 +176,58 @@ impl PreviewPane {
             self.requested = Some(target.clone());
             std::thread::spawn(move || {
                 if let Some(rendered) = render_special(&target.path, max_bytes, &theme) {
-                    let _ = tx.send(LoadResult { generation, path: target.path, rendered });
+                    let _ = tx.send(LoadResult {
+                        generation,
+                        path: target.path,
+                        rendered,
+                    });
                     return;
                 }
                 let content = load_preview(&target.path, max_bytes, MAX_LINES, target.show_hidden);
                 let is_dir = matches!(content, PreviewContent::Directory { .. });
                 let rendered = render_content(&target.path, content, &theme);
                 if !is_dir {
-                    let _ = tx.send(LoadResult { generation, path: target.path, rendered });
+                    let _ = tx.send(LoadResult {
+                        generation,
+                        path: target.path,
+                        rendered,
+                    });
                     return;
                 }
                 // Show the listing at once, then the total size when the walk ends
                 let with_footer = |extra: &str| {
                     let mut r = rendered.clone();
-                    r.footer = Some(format!("{} · {}", r.footer.as_deref().unwrap_or_default(), extra));
+                    r.footer = Some(format!(
+                        "{} · {}",
+                        r.footer.as_deref().unwrap_or_default(),
+                        extra
+                    ));
                     r
                 };
                 let calculating = with_footer("calculando tamaño…");
-                if tx.send(LoadResult { generation, path: target.path.clone(), rendered: calculating }).is_err() {
+                if tx
+                    .send(LoadResult {
+                        generation,
+                        path: target.path.clone(),
+                        rendered: calculating,
+                    })
+                    .is_err()
+                {
                     return;
                 }
                 let stale = || latest.load(Ordering::Relaxed) != generation;
                 if let Some((bytes, files)) = folder_size(&target.path, &stale) {
-                    let label = if files == 1 { "1 archivo".to_string() } else { format!("{} archivos", files) };
+                    let label = if files == 1 {
+                        "1 archivo".to_string()
+                    } else {
+                        format!("{} archivos", files)
+                    };
                     let rendered = with_footer(&format!("{} · {}", label, format_bytes(bytes)));
-                    let _ = tx.send(LoadResult { generation, path: target.path, rendered });
+                    let _ = tx.send(LoadResult {
+                        generation,
+                        path: target.path,
+                        rendered,
+                    });
                 }
             });
         }
@@ -215,23 +263,46 @@ impl PreviewPane {
         if rendered.wrap {
             // Prose: wrap to the width, footer on the last row
             let reserve = u16::from(footer.is_some() && area.height > 1);
-            let body = Rect { height: area.height - reserve, ..area };
-            let lines: Vec<Line> = rendered.lines.iter().take(area.height as usize).cloned().collect();
+            let body = Rect {
+                height: area.height - reserve,
+                ..area
+            };
+            let lines: Vec<Line> = rendered
+                .lines
+                .iter()
+                .take(area.height as usize)
+                .cloned()
+                .collect();
             frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), body);
             if let (Some(footer), 1) = (footer, reserve) {
-                let row = Rect { y: area.bottom() - 1, height: 1, ..area };
-                frame.render_widget(Paragraph::new(Span::styled(footer, dim.add_modifier(Modifier::ITALIC))), row);
+                let row = Rect {
+                    y: area.bottom() - 1,
+                    height: 1,
+                    ..area
+                };
+                frame.render_widget(
+                    Paragraph::new(Span::styled(footer, dim.add_modifier(Modifier::ITALIC))),
+                    row,
+                );
             }
             return;
         }
-        let mut lines: Vec<Line> = rendered.lines.iter().take(area.height as usize).cloned().collect();
+        let mut lines: Vec<Line> = rendered
+            .lines
+            .iter()
+            .take(area.height as usize)
+            .cloned()
+            .collect();
         // Reserve the last row for the footer when the content fills the area
         if let Some(footer) = footer {
             if lines.len() >= area.height as usize && area.height > 1 {
                 lines.truncate(area.height as usize - 1);
             }
             if lines.len() < area.height as usize {
-                lines.push(Line::from(Span::styled(footer, dim.add_modifier(Modifier::ITALIC))));
+                lines.push(Line::from(Span::styled(
+                    footer,
+                    dim.add_modifier(Modifier::ITALIC),
+                )));
             }
         }
         frame.render_widget(Paragraph::new(lines), area);
@@ -247,9 +318,13 @@ fn folder_size(dir: &Path, stop: &dyn Fn() -> bool) -> Option<(u64, usize)> {
         if stop() {
             return None;
         }
-        let Ok(entries) = std::fs::read_dir(&path) else { continue };
+        let Ok(entries) = std::fs::read_dir(&path) else {
+            continue;
+        };
         for entry in entries.flatten() {
-            let Ok(meta) = entry.path().symlink_metadata() else { continue };
+            let Ok(meta) = entry.path().symlink_metadata() else {
+                continue;
+            };
             if meta.is_dir() {
                 pending.push(entry.path());
             } else {
@@ -268,48 +343,99 @@ fn render_special(path: &Path, max_bytes: usize, theme: &UiTheme) -> Option<Rend
     if !path.is_file() {
         return None;
     }
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
     let mime = mime_guess::from_path(path).first();
-    let top = mime.as_ref().map(|m| m.type_().as_str().to_string()).unwrap_or_default();
-    let size = std::fs::metadata(path).map(|m| format_bytes(m.len())).unwrap_or_default();
+    let top = mime
+        .as_ref()
+        .map(|m| m.type_().as_str().to_string())
+        .unwrap_or_default();
+    let size = std::fs::metadata(path)
+        .map(|m| format_bytes(m.len()))
+        .unwrap_or_default();
     let dim = fg(theme.foreground_inactive);
     let rows = |rows: Vec<(String, String)>, footer: Option<String>| Rendered {
         lines: rows
             .into_iter()
             .map(|(label, value)| {
-                Line::from(vec![Span::styled(format!("{:<11}", label), dim), Span::raw(sanitize_line(&value))])
+                Line::from(vec![
+                    Span::styled(format!("{:<11}", label), dim),
+                    Span::raw(sanitize_line(&value)),
+                ])
             })
             .collect(),
         footer,
         syntax: None,
         wrap: false,
     };
-    let note = |text: String| Rendered { lines: vec![Line::styled(text, dim)], footer: None, syntax: None, wrap: true };
+    let note = |text: String| Rendered {
+        lines: vec![Line::styled(text, dim)],
+        footer: None,
+        syntax: None,
+        wrap: true,
+    };
 
     if ext == "md" || ext == "markdown" {
-        let PreviewContent::Text(text) = load_preview(path, max_bytes, MAX_LINES, false) else { return None };
+        let PreviewContent::Text(text) = load_preview(path, max_bytes, MAX_LINES, false) else {
+            return None;
+        };
         let footer = text.truncated.then(|| "[truncado]".to_string());
         let lines = crate::ui::markdown::render(&text.lines.join("\n"), theme, is_dark(theme));
-        return Some(Rendered { lines, footer, syntax: Some("Markdown".into()), wrap: true });
-    }
-    if ext == "pdf" {
-        return Some(match external::run_with_timeout(external::pdf_command(path), external::TIMEOUT, max_bytes) {
-            Ok(out) => {
-                let text = String::from_utf8_lossy(&out);
-                let lines: Vec<Line> =
-                    text.lines().take(MAX_PDF_LINES).map(|l| Line::from(sanitize_line(l))).collect();
-                Rendered { lines, footer: Some(format!("PDF · {}", size)), syntax: None, wrap: true }
-            }
-            Err(ExternalError::Missing) => note(format!("PDF · {} · instala poppler (pdftotext) para ver el texto", size)),
-            Err(ExternalError::Timeout) => note(format!("PDF · {} · pdftotext tardó demasiado", size)),
-            Err(ExternalError::Failed(e)) => note(format!("PDF · {} · no se pudo leer: {}", size, e)),
+        return Some(Rendered {
+            lines,
+            footer,
+            syntax: Some("Markdown".into()),
+            wrap: true,
         });
     }
+    if ext == "pdf" {
+        return Some(
+            match external::run_with_timeout(
+                external::pdf_command(path),
+                external::TIMEOUT,
+                max_bytes,
+            ) {
+                Ok(out) => {
+                    let text = String::from_utf8_lossy(&out);
+                    let lines: Vec<Line> = text
+                        .lines()
+                        .take(MAX_PDF_LINES)
+                        .map(|l| Line::from(sanitize_line(l)))
+                        .collect();
+                    Rendered {
+                        lines,
+                        footer: Some(format!("PDF · {}", size)),
+                        syntax: None,
+                        wrap: true,
+                    }
+                }
+                Err(ExternalError::Missing) => note(format!(
+                    "PDF · {} · instala poppler (pdftotext) para ver el texto",
+                    size
+                )),
+                Err(ExternalError::Timeout) => {
+                    note(format!("PDF · {} · pdftotext tardó demasiado", size))
+                }
+                Err(ExternalError::Failed(e)) => {
+                    note(format!("PDF · {} · no se pudo leer: {}", size, e))
+                }
+            },
+        );
+    }
     if top == "image" {
-        let kind = mime.map(|m| m.subtype().as_str().to_uppercase()).unwrap_or_default();
+        let kind = mime
+            .map(|m| m.subtype().as_str().to_uppercase())
+            .unwrap_or_default();
         let mut info = vec![("Imagen".to_string(), kind)];
         // Only the header is read, never the whole image
-        if let Ok((w, h)) = image::ImageReader::open(path).and_then(|r| r.with_guessed_format()).map_err(|e| e.to_string()).and_then(|r| r.into_dimensions().map_err(|e| e.to_string())) {
+        if let Ok((w, h)) = image::ImageReader::open(path)
+            .and_then(|r| r.with_guessed_format())
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.into_dimensions().map_err(|e| e.to_string()))
+        {
             info.push(("Dimensiones".to_string(), format!("{}×{} px", w, h)));
         }
         info.push(("Tamaño".to_string(), size));
@@ -317,14 +443,23 @@ fn render_special(path: &Path, max_bytes: usize, theme: &UiTheme) -> Option<Rend
     }
     if top == "audio" || top == "video" {
         let kind = if top == "audio" { "Audio" } else { "Video" };
-        let out = external::run_with_timeout(external::ffprobe_command(path), external::TIMEOUT, 1 << 20);
-        return Some(match out.ok().and_then(|o| external::describe_media(&String::from_utf8_lossy(&o))) {
-            Some(mut info) => {
-                info.push(("Tamaño".to_string(), size));
-                rows(info, None)
-            }
-            None => rows(vec![(kind.to_string(), size)], Some("instala ffmpeg (ffprobe) para ver los detalles".into())),
-        });
+        let out =
+            external::run_with_timeout(external::ffprobe_command(path), external::TIMEOUT, 1 << 20);
+        return Some(
+            match out
+                .ok()
+                .and_then(|o| external::describe_media(&String::from_utf8_lossy(&o)))
+            {
+                Some(mut info) => {
+                    info.push(("Tamaño".to_string(), size));
+                    rows(info, None)
+                }
+                None => rows(
+                    vec![(kind.to_string(), size)],
+                    Some("instala ffmpeg (ffprobe) para ver los detalles".into()),
+                ),
+            },
+        );
     }
     None
 }
@@ -343,11 +478,18 @@ fn render_content(path: &Path, content: PreviewContent, theme: &UiTheme) -> Rend
         PreviewContent::Text(text) => {
             let footer = text.truncated.then(|| "[truncado]".to_string());
             let (lines, syntax) = highlight(path, &text.lines, is_dark(theme));
-            Rendered { lines, footer, syntax, wrap: false }
+            Rendered {
+                lines,
+                footer,
+                syntax,
+                wrap: false,
+            }
         }
         PreviewContent::Empty => message("(archivo vacío)".to_string(), dim),
         PreviewContent::Binary => message("Archivo binario: sin vista previa".to_string(), dim),
-        PreviewContent::Error(e) => message(format!("No se pudo leer: {}", e), fg(theme.colors.error)),
+        PreviewContent::Error(e) => {
+            message(format!("No se pudo leer: {}", e), fg(theme.colors.error))
+        }
         PreviewContent::Directory { total, sample } => {
             let dir_style = fg(theme.files.directory).add_modifier(Modifier::BOLD);
             let mut lines: Vec<Line> = sample
@@ -364,7 +506,12 @@ fn render_content(path: &Path, content: PreviewContent, theme: &UiTheme) -> Rend
             if lines.is_empty() {
                 lines.push(Line::from(Span::styled("(carpeta vacía)", dim)));
             }
-            Rendered { lines, footer: Some(count_label(total)), syntax: None, wrap: false }
+            Rendered {
+                lines,
+                footer: Some(count_label(total)),
+                syntax: None,
+                wrap: false,
+            }
         }
     }
 }
@@ -383,7 +530,9 @@ fn highlight(path: &Path, lines: &[String], dark: bool) -> (Vec<Line<'static>>, 
 /// Highlight a fenced code block by its language tag (`rust`, `py`…)
 pub(crate) fn highlight_lang(lang: &str, lines: &[String], dark: bool) -> Vec<Line<'static>> {
     let set = syntax_set();
-    let syntax = (!lang.is_empty()).then(|| set.find_syntax_by_token(lang)).flatten();
+    let syntax = (!lang.is_empty())
+        .then(|| set.find_syntax_by_token(lang))
+        .flatten();
     highlight_with(syntax, lines, dark).0
 }
 
@@ -406,7 +555,10 @@ fn highlight_with(
                     .into_iter()
                     .map(|(style, text)| {
                         let fg = style.foreground;
-                        Span::styled(text.to_string(), Style::default().fg(Color::Rgb(fg.r, fg.g, fg.b)))
+                        Span::styled(
+                            text.to_string(),
+                            Style::default().fg(Color::Rgb(fg.r, fg.g, fg.b)),
+                        )
                     })
                     .collect::<Vec<_>>(),
             ),
@@ -457,7 +609,11 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(5);
         loop {
             pane.update(Some(dir.path()), false, 1024, &theme);
-            let footer = pane.current.as_ref().and_then(|(_, r)| r.footer.clone()).unwrap_or_default();
+            let footer = pane
+                .current
+                .as_ref()
+                .and_then(|(_, r)| r.footer.clone())
+                .unwrap_or_default();
             if footer.contains("1 archivo · 3 B") {
                 assert!(footer.starts_with("1 elemento"), "{footer}");
                 break;
@@ -470,15 +626,21 @@ mod tests {
     #[test]
     fn dark_and_light_backgrounds_pick_different_syntax_colors() {
         use tlacuache_tui_core::theme::ThemeColor;
-        let mut theme = UiTheme::default();
-        theme.background = ThemeColor::Rgb(245, 246, 248);
+        let mut theme = UiTheme {
+            background: ThemeColor::Rgb(245, 246, 248),
+            ..UiTheme::default()
+        };
         assert!(!is_dark(&theme));
         theme.background = ThemeColor::Rgb(46, 52, 64);
         assert!(is_dark(&theme));
         theme.background = ThemeColor::Ansi(15);
         assert!(!is_dark(&theme));
         let code = ["fn main() {}".to_string()];
-        let color = |dark| highlight(Path::new("a.rs"), &code, dark).0[0].spans[0].style.fg;
+        let color = |dark| {
+            highlight(Path::new("a.rs"), &code, dark).0[0].spans[0]
+                .style
+                .fg
+        };
         assert_ne!(color(true), color(false));
     }
 
@@ -487,13 +649,20 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let theme = UiTheme::default();
         let text = |r: &Rendered| -> Vec<String> {
-            r.lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect()
+            r.lines
+                .iter()
+                .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+                .collect()
         };
 
         let png = dir.path().join("foto.png");
         image::RgbImage::new(3, 2).save(&png).unwrap();
         let image = render_special(&png, 1 << 20, &theme).unwrap();
-        assert!(text(&image).iter().any(|l| l.contains("3×2 px")), "{:?}", text(&image));
+        assert!(
+            text(&image).iter().any(|l| l.contains("3×2 px")),
+            "{:?}",
+            text(&image)
+        );
 
         let md = dir.path().join("LEEME.md");
         std::fs::write(&md, "# Hola\n\n- uno\n").unwrap();
@@ -505,7 +674,13 @@ mod tests {
         let pdf = dir.path().join("-falso.pdf");
         std::fs::write(&pdf, "no es pdf").unwrap();
         let rendered = render_special(&pdf, 1 << 20, &theme).unwrap();
-        assert!(text(&rendered)[0].starts_with("PDF") || rendered.footer.as_deref().is_some_and(|f| f.starts_with("PDF")));
+        assert!(
+            text(&rendered)[0].starts_with("PDF")
+                || rendered
+                    .footer
+                    .as_deref()
+                    .is_some_and(|f| f.starts_with("PDF"))
+        );
 
         // Plain text files keep the regular preview
         let txt = dir.path().join("a.txt");

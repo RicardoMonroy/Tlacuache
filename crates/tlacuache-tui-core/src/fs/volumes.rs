@@ -94,7 +94,8 @@ pub async fn get_volumes_gio() -> Result<Vec<Volume>> {
         let mut volumes = Vec::new();
 
         for volume in volume_monitor.volumes() {
-            let id = volume.identifier(gio::VolumeIdentifierKind::Uuid)
+            let id = volume
+                .identifier(gio::VolumeIdentifierKind::Uuid)
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| format!("volume-{}", uuid::Uuid::new_v4()));
 
@@ -177,10 +178,26 @@ pub async fn get_volumes_proc() -> Result<Vec<Volume>> {
             // Skip virtual filesystems
             if matches!(
                 fs_type,
-                "proc" | "sysfs" | "devtmpfs" | "devpts" | "tmpfs" | "cgroup" |
-                "cgroup2" | "pstore" | "bpf" | "tracefs" | "securityfs" |
-                "configfs" | "debugfs" | "hugetlbfs" | "mqueue" | "rpc_pipefs" |
-                "autofs" | "fuse.gvfsd-fuse" | "fuse.portal" | "nsfs"
+                "proc"
+                    | "sysfs"
+                    | "devtmpfs"
+                    | "devpts"
+                    | "tmpfs"
+                    | "cgroup"
+                    | "cgroup2"
+                    | "pstore"
+                    | "bpf"
+                    | "tracefs"
+                    | "securityfs"
+                    | "configfs"
+                    | "debugfs"
+                    | "hugetlbfs"
+                    | "mqueue"
+                    | "rpc_pipefs"
+                    | "autofs"
+                    | "fuse.gvfsd-fuse"
+                    | "fuse.portal"
+                    | "nsfs"
             ) {
                 continue;
             }
@@ -194,12 +211,19 @@ pub async fn get_volumes_proc() -> Result<Vec<Volume>> {
             }
 
             let is_readonly = options.contains("ro");
-            let is_removable = options.contains("removable") || device.contains("sd") || device.contains("mmc");
+            let is_removable =
+                options.contains("removable") || device.contains("sd") || device.contains("mmc");
             let is_ejectable = is_removable;
 
-            let kind = if fs_type.starts_with("nfs") || fs_type.starts_with("cifs") || fs_type.starts_with("smb") {
+            let kind = if fs_type.starts_with("nfs")
+                || fs_type.starts_with("cifs")
+                || fs_type.starts_with("smb")
+            {
                 VolumeKind::Network
-            } else if device.starts_with("tmpfs") || device.starts_with("devtmpfs") || fs_type == "overlay" {
+            } else if device.starts_with("tmpfs")
+                || device.starts_with("devtmpfs")
+                || fs_type == "overlay"
+            {
                 VolumeKind::Virtual
             } else if is_removable {
                 VolumeKind::Removable
@@ -247,9 +271,9 @@ fn get_disk_space(path: &Path) -> (Option<u64>, Option<u64>, Option<u64>) {
         use nix::sys::statvfs::statvfs;
 
         if let Ok(stat) = statvfs(path) {
-            let total = stat.blocks() * stat.fragment_size() as u64;
-            let free = stat.blocks_free() * stat.fragment_size() as u64;
-            let available = stat.blocks_available() * stat.fragment_size() as u64;
+            let total = stat.blocks() * stat.fragment_size();
+            let free = stat.blocks_free() * stat.fragment_size();
+            let available = stat.blocks_available() * stat.fragment_size();
             return (Some(total), Some(free), Some(available));
         }
     }
@@ -272,7 +296,9 @@ pub async fn get_volumes() -> Result<Vec<Volume>> {
 /// Get the root volume
 pub async fn get_root_volume() -> Result<Option<Volume>> {
     let volumes = get_volumes().await?;
-    Ok(volumes.into_iter().find(|v| v.mount_point == Path::new("/")))
+    Ok(volumes
+        .into_iter()
+        .find(|v| v.mount_point == Path::new("/")))
 }
 
 /// Create a FileEntry for a volume (for display in sidebar)
@@ -296,9 +322,31 @@ pub struct MountInfo {
 
 /// Filesystem types that are never shown as drives
 const VIRTUAL_FS: &[&str] = &[
-    "proc", "sysfs", "devtmpfs", "devpts", "tmpfs", "ramfs", "cgroup", "cgroup2", "pstore", "bpf",
-    "tracefs", "securityfs", "configfs", "debugfs", "hugetlbfs", "mqueue", "rpc_pipefs", "autofs",
-    "binfmt_misc", "nsfs", "efivarfs", "fusectl", "squashfs", "overlay", "fuse.gvfsd-fuse",
+    "proc",
+    "sysfs",
+    "devtmpfs",
+    "devpts",
+    "tmpfs",
+    "ramfs",
+    "cgroup",
+    "cgroup2",
+    "pstore",
+    "bpf",
+    "tracefs",
+    "securityfs",
+    "configfs",
+    "debugfs",
+    "hugetlbfs",
+    "mqueue",
+    "rpc_pipefs",
+    "autofs",
+    "binfmt_misc",
+    "nsfs",
+    "efivarfs",
+    "fusectl",
+    "squashfs",
+    "overlay",
+    "fuse.gvfsd-fuse",
     "fuse.portal",
 ];
 
@@ -308,7 +356,12 @@ fn unescape_mount_path(raw: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 3 < bytes.len() && bytes[i + 1..i + 4].iter().all(|b| (b'0'..=b'7').contains(b)) {
+        if bytes[i] == b'\\'
+            && i + 3 < bytes.len()
+            && bytes[i + 1..i + 4]
+                .iter()
+                .all(|b| (b'0'..=b'7').contains(b))
+        {
             out.push(u8::from_str_radix(&raw[i + 1..i + 4], 8).unwrap_or(b'?'));
             i += 4;
         } else {
@@ -321,13 +374,27 @@ fn unescape_mount_path(raw: &str) -> String {
 
 /// Mount points under kernel/session trees that are never shown as drives
 fn is_hidden_mount_point(path: &Path) -> bool {
-    const HIDDEN_ROOTS: &[&str] = &["/proc", "/sys", "/dev", "/run/credentials", "/var/lib/docker", "/var/lib/containers", "/snap"];
+    const HIDDEN_ROOTS: &[&str] = &[
+        "/proc",
+        "/sys",
+        "/dev",
+        "/run/credentials",
+        "/var/lib/docker",
+        "/var/lib/containers",
+        "/snap",
+    ];
     if HIDDEN_ROOTS.iter().any(|root| path.starts_with(root)) {
         return true;
     }
     // /run/user/<uid>/doc (document portal) and /run/user/<uid>/gvfs
-    let parts: Vec<_> = path.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
-    parts.len() >= 5 && parts[1] == "run" && parts[2] == "user" && matches!(parts[4].as_str(), "doc" | "gvfs")
+    let parts: Vec<_> = path
+        .components()
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts.len() >= 5
+        && parts[1] == "run"
+        && parts[2] == "user"
+        && matches!(parts[4].as_str(), "doc" | "gvfs")
 }
 
 /// Parse mountinfo text into the drives worth showing: no virtual
@@ -338,7 +405,9 @@ pub fn parse_mountinfo(text: &str) -> Vec<MountInfo> {
     for line in text.lines() {
         let fields: Vec<&str> = line.split_whitespace().collect();
         // id parent major:minor root mount_point options [optional...] - fs_type source super_options
-        let Some(sep) = fields.iter().position(|f| *f == "-") else { continue };
+        let Some(sep) = fields.iter().position(|f| *f == "-") else {
+            continue;
+        };
         if sep < 6 || sep + 1 >= fields.len() {
             continue;
         }
@@ -351,7 +420,10 @@ pub fn parse_mountinfo(text: &str) -> Vec<MountInfo> {
             device: fields[2].to_string(),
             mount_point,
             fs_type: fs_type.to_string(),
-            source: fields.get(sep + 2).map(|s| unescape_mount_path(s)).unwrap_or_default(),
+            source: fields
+                .get(sep + 2)
+                .map(|s| unescape_mount_path(s))
+                .unwrap_or_default(),
         };
         match mounts.iter_mut().find(|m| m.device == mount.device) {
             Some(existing) => {
@@ -373,13 +445,25 @@ pub fn mounted_volumes() -> Vec<Volume> {
     let text = std::fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
     let mut mounts = parse_mountinfo(&text);
     if !mounts.iter().any(|m| m.mount_point == Path::new("/")) {
-        mounts.insert(0, MountInfo { device: String::new(), mount_point: PathBuf::from("/"), fs_type: String::new(), source: String::new() });
+        mounts.insert(
+            0,
+            MountInfo {
+                device: String::new(),
+                mount_point: PathBuf::from("/"),
+                fs_type: String::new(),
+                source: String::new(),
+            },
+        );
     }
     mounts
         .into_iter()
         .map(|m| {
             let (total_space, free_space, available_space) = get_disk_space(&m.mount_point);
-            let name = if m.mount_point == Path::new("/") { "Sistema".to_string() } else { String::new() };
+            let name = if m.mount_point == Path::new("/") {
+                "Sistema".to_string()
+            } else {
+                String::new()
+            };
             Volume {
                 id: m.mount_point.to_string_lossy().into_owned(),
                 name,
@@ -435,7 +519,33 @@ pub fn usage_bar(percent: f64, width: usize) -> String {
         return format!("{:>4}", label);
     }
     let filled = ((percent / 100.0) * cells as f64).round() as usize;
-    format!("{}{} {:>4}", "█".repeat(filled), "░".repeat(cells - filled), label)
+    format!(
+        "{}{} {:>4}",
+        "█".repeat(filled),
+        "░".repeat(cells - filled),
+        label
+    )
+}
+
+impl Default for Volume {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            mount_point: PathBuf::new(),
+            device_path: None,
+            fs_type: None,
+            total_space: None,
+            free_space: None,
+            available_space: None,
+            is_readonly: false,
+            is_removable: false,
+            is_ejectable: false,
+            kind: VolumeKind::Unknown,
+            icon: None,
+            mount_options: Vec::new(),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -462,7 +572,10 @@ mod tests {
     #[test]
     fn parse_mountinfo_filters_dedups_and_puts_root_first() {
         let mounts = parse_mountinfo(MOUNTINFO);
-        let points: Vec<_> = mounts.iter().map(|m| m.mount_point.to_string_lossy().into_owned()).collect();
+        let points: Vec<_> = mounts
+            .iter()
+            .map(|m| m.mount_point.to_string_lossy().into_owned())
+            .collect();
         // Subvolumes of 0:30 collapse into /, USB keeps its shortest path
         assert_eq!(points, vec!["/", "/boot", "/mnt/usb"]);
         assert_eq!(mounts[0].fs_type, "btrfs");
@@ -472,8 +585,14 @@ mod tests {
     #[test]
     fn parse_mountinfo_unescapes_and_puts_root_first_when_listed_late() {
         let text = "37 30 8:17 / /run/media/ana/Mi\\040USB rw - exfat /dev/sdb1 rw\n30 1 0:30 / / rw - ext4 /dev/sda2 rw\n";
-        let points: Vec<_> = parse_mountinfo(text).into_iter().map(|m| m.mount_point).collect();
-        assert_eq!(points, vec![PathBuf::from("/"), PathBuf::from("/run/media/ana/Mi USB")]);
+        let points: Vec<_> = parse_mountinfo(text)
+            .into_iter()
+            .map(|m| m.mount_point)
+            .collect();
+        assert_eq!(
+            points,
+            vec![PathBuf::from("/"), PathBuf::from("/run/media/ana/Mi USB")]
+        );
         // Malformed lines are ignored
         assert!(parse_mountinfo("basura\n1 2 3\n").is_empty());
     }
@@ -553,26 +672,5 @@ mod tests {
         assert_eq!(format_bytes(1536), "1.5 KB");
         assert_eq!(format_bytes(1024 * 1024), "1.0 MB");
         assert_eq!(format_bytes(1024 * 1024 * 1024), "1.0 GB");
-    }
-}
-
-impl Default for Volume {
-    fn default() -> Self {
-        Self {
-            id: String::new(),
-            name: String::new(),
-            mount_point: PathBuf::new(),
-            device_path: None,
-            fs_type: None,
-            total_space: None,
-            free_space: None,
-            available_space: None,
-            is_readonly: false,
-            is_removable: false,
-            is_ejectable: false,
-            kind: VolumeKind::Unknown,
-            icon: None,
-            mount_options: Vec::new(),
-        }
     }
 }

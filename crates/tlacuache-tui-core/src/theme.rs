@@ -70,7 +70,8 @@ impl ThemeColor {
 impl<'de> Deserialize<'de> for ThemeColor {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let text = String::deserialize(deserializer)?;
-        ThemeColor::parse(&text).ok_or_else(|| serde::de::Error::custom(format!("color no válido: «{}»", text)))
+        ThemeColor::parse(&text)
+            .ok_or_else(|| serde::de::Error::custom(format!("color no válido: «{}»", text)))
     }
 }
 
@@ -169,10 +170,15 @@ impl Default for Theme {
 impl Theme {
     /// Parse a theme, taking missing keys from the base theme
     pub fn from_toml(source: &str) -> Result<Self, String> {
-        let mut merged: Table = toml::from_str(builtin(BASE_THEME).unwrap()).map_err(|e| e.to_string())?;
+        let mut merged: Table =
+            toml::from_str(builtin(BASE_THEME).unwrap()).map_err(|e| e.to_string())?;
         let theme: Table = toml::from_str(source).map_err(|e| e.message().to_string())?;
         merge(&mut merged, theme);
-        let variables = merged.get("colors").and_then(Value::as_table).cloned().unwrap_or_default();
+        let variables = merged
+            .get("colors")
+            .and_then(Value::as_table)
+            .cloned()
+            .unwrap_or_default();
         let mut merged = Value::Table(merged);
         substitute(&mut merged, &variables);
         Theme::deserialize(merged).map_err(|e| e.message().to_string())
@@ -181,13 +187,17 @@ impl Theme {
     /// Load theme `name`: first `<user_dir>/<name>.toml`, then a bundled theme.
     /// An unknown name or an invalid file gives nord plus a warning.
     pub fn load_from(name: &str, user_dir: Option<&Path>) -> (Theme, Option<String>) {
-        let user_file = user_dir.map(|dir| dir.join(format!("{}.toml", name))).filter(|p| p.is_file());
+        let user_file = user_dir
+            .map(|dir| dir.join(format!("{}.toml", name)))
+            .filter(|p| p.is_file());
         let result = match (&user_file, builtin(name)) {
             (Some(path), _) => std::fs::read_to_string(path)
                 .map_err(|e| e.to_string())
                 .and_then(|source| Theme::from_toml(&source))
                 .map_err(|e| format!("Tema {} no válido: {} — se usa nord", path.display(), e)),
-            (None, Some(source)) => Theme::from_toml(source).map_err(|e| format!("Tema «{}» no válido: {}", name, e)),
+            (None, Some(source)) => {
+                Theme::from_toml(source).map_err(|e| format!("Tema «{}» no válido: {}", name, e))
+            }
             (None, None) => Err(format!("Tema «{}» no encontrado — se usa nord", name)),
         };
         match result {
@@ -198,7 +208,9 @@ impl Theme {
 
     /// Load theme `name` looking for user themes in `~/.config/tlacuache-tui/themes/`
     pub fn load(name: &str) -> (Theme, Option<String>) {
-        let user_dir: Option<PathBuf> = crate::config::Config::config_dir().ok().map(|dir| dir.join("themes"));
+        let user_dir: Option<PathBuf> = crate::config::Config::config_dir()
+            .ok()
+            .map(|dir| dir.join("themes"));
         Theme::load_from(name, user_dir.as_deref())
     }
 
@@ -227,14 +239,19 @@ impl Theme {
 }
 
 fn builtin(name: &str) -> Option<&'static str> {
-    BUILTIN_THEMES.iter().find(|(n, _)| *n == name).map(|(_, source)| *source)
+    BUILTIN_THEMES
+        .iter()
+        .find(|(n, _)| *n == name)
+        .map(|(_, source)| *source)
 }
 
 /// Deep-merge `over` into `base` (tables merge, other values replace)
 fn merge(base: &mut Table, over: Table) {
     for (key, value) in over {
         match (base.get_mut(&key), value) {
-            (Some(Value::Table(base_table)), Value::Table(over_table)) => merge(base_table, over_table),
+            (Some(Value::Table(base_table)), Value::Table(over_table)) => {
+                merge(base_table, over_table)
+            }
             (_, value) => {
                 base.insert(key, value);
             }
@@ -246,7 +263,9 @@ fn merge(base: &mut Table, over: Table) {
 fn substitute(value: &mut Value, variables: &Table) {
     match value {
         Value::String(text) => {
-            let name = text.strip_prefix("${colors.").and_then(|rest| rest.strip_suffix('}'));
+            let name = text
+                .strip_prefix("${colors.")
+                .and_then(|rest| rest.strip_suffix('}'));
             if let Some(Value::String(color)) = name.and_then(|name| variables.get(name)) {
                 *text = color.clone();
             }
@@ -280,7 +299,10 @@ mod tests {
 
     #[test]
     fn parses_colors() {
-        assert_eq!(ThemeColor::parse("#88C0D0"), Some(ThemeColor::Rgb(0x88, 0xC0, 0xD0)));
+        assert_eq!(
+            ThemeColor::parse("#88C0D0"),
+            Some(ThemeColor::Rgb(0x88, 0xC0, 0xD0))
+        );
         assert_eq!(ThemeColor::parse("Light_Blue"), Some(ThemeColor::Ansi(12)));
         assert_eq!(ThemeColor::parse("bright red"), Some(ThemeColor::Ansi(9)));
         assert_eq!(ThemeColor::parse("reset"), Some(ThemeColor::Reset));

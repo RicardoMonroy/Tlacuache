@@ -32,7 +32,10 @@ impl SystemTool {
     fn copy_command(self) -> (&'static str, &'static [&'static str]) {
         match self {
             SystemTool::WlClipboard => ("wl-copy", &["--type", "text/uri-list"]),
-            SystemTool::Xclip => ("xclip", &["-selection", "clipboard", "-t", "text/uri-list", "-i"]),
+            SystemTool::Xclip => (
+                "xclip",
+                &["-selection", "clipboard", "-t", "text/uri-list", "-i"],
+            ),
             // xsel has no targets: the list goes as plain text
             SystemTool::Xsel => ("xsel", &["--clipboard", "--input"]),
         }
@@ -42,7 +45,10 @@ impl SystemTool {
     fn paste_command(self) -> (&'static str, &'static [&'static str]) {
         match self {
             SystemTool::WlClipboard => ("wl-paste", &["--no-newline", "--type", "text/uri-list"]),
-            SystemTool::Xclip => ("xclip", &["-selection", "clipboard", "-t", "text/uri-list", "-o"]),
+            SystemTool::Xclip => (
+                "xclip",
+                &["-selection", "clipboard", "-t", "text/uri-list", "-o"],
+            ),
             SystemTool::Xsel => ("xsel", &["--clipboard", "--output"]),
         }
     }
@@ -72,7 +78,9 @@ fn in_path(program: &str) -> bool {
     use std::os::unix::fs::PermissionsExt;
     std::env::var_os("PATH").is_some_and(|paths| {
         std::env::split_paths(&paths).any(|dir| {
-            dir.join(program).metadata().is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+            dir.join(program)
+                .metadata()
+                .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
         })
     })
 }
@@ -109,7 +117,9 @@ pub fn read_system(tool: SystemTool, timeout: Duration) -> Vec<PathBuf> {
     else {
         return Vec::new();
     };
-    let Some(mut stdout) = child.stdout.take() else { return Vec::new() };
+    let Some(mut stdout) = child.stdout.take() else {
+        return Vec::new();
+    };
     let (tx, rx) = mpsc::channel();
     std::thread::spawn(move || {
         let mut text = String::new();
@@ -122,12 +132,18 @@ pub fn read_system(tool: SystemTool, timeout: Duration) -> Vec<PathBuf> {
         let _ = child.kill();
         let _ = child.wait();
     });
-    parse_uri_list(&text).into_iter().filter(|p| p.exists()).collect()
+    parse_uri_list(&text)
+        .into_iter()
+        .filter(|p| p.exists())
+        .collect()
 }
 
 /// `paths` as a `text/uri-list` (CRLF line ends, percent-encoded)
 pub fn to_uri_list(paths: &[PathBuf]) -> String {
-    paths.iter().map(|p| format!("file://{}\r\n", percent_encode(p))).collect()
+    paths
+        .iter()
+        .map(|p| format!("file://{}\r\n", percent_encode(p)))
+        .collect()
 }
 
 /// Local paths of the `file://` URIs in a `text/uri-list`; comments, other
@@ -139,7 +155,11 @@ pub fn parse_uri_list(text: &str) -> Vec<PathBuf> {
         .filter_map(|line| {
             let rest = line.strip_prefix("file://")?;
             // file:///path, file://localhost/path
-            let path = if rest.starts_with('/') { rest } else { rest.strip_prefix("localhost")? };
+            let path = if rest.starts_with('/') {
+                rest
+            } else {
+                rest.strip_prefix("localhost")?
+            };
             path.starts_with('/').then(|| percent_decode(path))
         })
         .collect()
@@ -162,7 +182,9 @@ fn percent_decode(s: &str) -> PathBuf {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        let hex = bytes.get(i + 1..i + 3).and_then(|h| std::str::from_utf8(h).ok());
+        let hex = bytes
+            .get(i + 1..i + 3)
+            .and_then(|h| std::str::from_utf8(h).ok());
         match (bytes[i], hex.and_then(|h| u8::from_str_radix(h, 16).ok())) {
             (b'%', Some(byte)) => {
                 out.push(byte);
@@ -188,7 +210,11 @@ mod tests {
                     file://otra-maquina/srv/x\nfile:///tmp/100%\n\n";
         assert_eq!(
             parse_uri_list(text),
-            vec![PathBuf::from("/home/a b/ñ.txt"), PathBuf::from("/etc/hosts"), PathBuf::from("/tmp/100%")]
+            vec![
+                PathBuf::from("/home/a b/ñ.txt"),
+                PathBuf::from("/etc/hosts"),
+                PathBuf::from("/tmp/100%")
+            ]
         );
     }
 
@@ -205,7 +231,10 @@ mod tests {
         let all = |_: &str| true;
         let only = |name: &'static str| move |p: &str| p == name;
         assert_eq!(pick_tool(true, true, all), Some(SystemTool::WlClipboard));
-        assert_eq!(pick_tool(true, true, only("xclip")), Some(SystemTool::Xclip));
+        assert_eq!(
+            pick_tool(true, true, only("xclip")),
+            Some(SystemTool::Xclip)
+        );
         assert_eq!(pick_tool(false, true, all), Some(SystemTool::Xclip));
         assert_eq!(pick_tool(false, true, only("xsel")), Some(SystemTool::Xsel));
         assert_eq!(pick_tool(true, false, only("xclip")), None);

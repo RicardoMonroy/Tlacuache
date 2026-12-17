@@ -132,18 +132,36 @@ impl FileEntry {
 
     /// Entry for `path` from its (not followed) metadata; symlinks to
     /// directories count as directories for sorting and navigation
-    pub fn from_metadata(name: String, path: &std::path::Path, metadata: &std::fs::Metadata) -> Self {
+    pub fn from_metadata(
+        name: String,
+        path: &std::path::Path,
+        metadata: &std::fs::Metadata,
+    ) -> Self {
         let file_type = FileType::from_file_type(metadata.file_type());
         let is_dir_link = file_type == FileType::Symlink && path.is_dir();
         Self {
             id: Uuid::new_v4(),
-            is_hidden: path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')),
+            is_hidden: path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with('.')),
             name,
             path: path.to_string_lossy().to_string(),
-            size: if file_type == FileType::File { metadata.len() } else { 0 },
-            modified: OffsetDateTime::from(metadata.modified().unwrap_or_else(|_| std::time::SystemTime::now())),
+            size: if file_type == FileType::File {
+                metadata.len()
+            } else {
+                0
+            },
+            modified: OffsetDateTime::from(
+                metadata
+                    .modified()
+                    .unwrap_or_else(|_| std::time::SystemTime::now()),
+            ),
             created: metadata.created().ok().map(OffsetDateTime::from),
-            file_type: if is_dir_link { FileType::Directory } else { file_type },
+            file_type: if is_dir_link {
+                FileType::Directory
+            } else {
+                file_type
+            },
             mime_type: None,
             mode: None,
             owner: None,
@@ -196,7 +214,11 @@ mod tests {
 
     #[test]
     fn test_matches_filter() {
-        let entry = FileEntry::new("test.txt".to_string(), "/home/user/test.txt".to_string(), FileType::File);
+        let entry = FileEntry::new(
+            "test.txt".to_string(),
+            "/home/user/test.txt".to_string(),
+            FileType::File,
+        );
         assert!(entry.matches_filter("test"));
         assert!(entry.matches_filter("TEST"));
         assert!(entry.matches_filter("txt"));

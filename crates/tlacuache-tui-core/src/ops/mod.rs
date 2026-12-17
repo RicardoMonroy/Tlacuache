@@ -2,10 +2,9 @@
 
 pub mod queue;
 
-use crate::entry::FileEntry;
 use async_channel::{Receiver, Sender};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -89,7 +88,10 @@ pub struct Operation {
 
 impl Operation {
     pub fn new(kind: OperationKind, sources: Vec<PathBuf>, destination: Option<PathBuf>) -> Self {
-        let total_bytes = sources.iter().filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len())).sum();
+        let total_bytes = sources
+            .iter()
+            .filter_map(|p| std::fs::metadata(p).ok().map(|m| m.len()))
+            .sum();
         let total_files = sources.len();
 
         Self {
@@ -145,15 +147,27 @@ impl Operation {
     }
 
     pub fn is_completed(&self) -> bool {
-        matches!(self.state, OperationState::Completed | OperationState::Failed | OperationState::Cancelled)
+        matches!(
+            self.state,
+            OperationState::Completed | OperationState::Failed | OperationState::Cancelled
+        )
     }
 
     pub fn is_active(&self) -> bool {
-        matches!(self.state, OperationState::Running | OperationState::ConflictWaiting)
+        matches!(
+            self.state,
+            OperationState::Running | OperationState::ConflictWaiting
+        )
     }
 
     pub fn can_cancel(&self) -> bool {
-        matches!(self.state, OperationState::Pending | OperationState::Running | OperationState::Paused | OperationState::ConflictWaiting)
+        matches!(
+            self.state,
+            OperationState::Pending
+                | OperationState::Running
+                | OperationState::Paused
+                | OperationState::ConflictWaiting
+        )
     }
 }
 
@@ -257,7 +271,7 @@ impl Journal {
             OperationKind::Copy => OperationKind::Delete,
             OperationKind::Move => OperationKind::Move, // Move back
             OperationKind::Trash => OperationKind::Move, // Restore from trash
-            OperationKind::Delete => return None, // Cannot undo permanent delete
+            OperationKind::Delete => return None,       // Cannot undo permanent delete
             OperationKind::Mkdir => OperationKind::Delete,
             OperationKind::Rename => OperationKind::Rename, // Rename back
             OperationKind::RenameMany => OperationKind::RenameMany, // Rename all back
@@ -265,19 +279,27 @@ impl Journal {
             OperationKind::Hardlink => OperationKind::Delete,
         };
 
-        let sources: Vec<PathBuf> = self.entries.iter().map(|e| {
-            match self.operation_kind {
-                OperationKind::Copy => e.destination.clone().unwrap_or(e.source.clone()),
-                OperationKind::Move => e.destination.clone().unwrap_or(e.source.clone()),
-                OperationKind::Trash => e.metadata.trash_path.clone().unwrap_or(e.destination.clone().unwrap_or(e.source.clone())),
-                OperationKind::Mkdir => e.source.clone(),
-                OperationKind::Rename => e.destination.clone().unwrap_or(e.source.clone()),
-                OperationKind::RenameMany => e.destination.clone().unwrap_or(e.source.clone()),
-                OperationKind::Symlink => e.destination.clone().unwrap_or(e.source.clone()),
-                OperationKind::Hardlink => e.destination.clone().unwrap_or(e.source.clone()),
-                OperationKind::Delete => return PathBuf::new(), // Won't be used
-            }
-        }).collect();
+        let sources: Vec<PathBuf> = self
+            .entries
+            .iter()
+            .map(|e| {
+                match self.operation_kind {
+                    OperationKind::Copy => e.destination.clone().unwrap_or(e.source.clone()),
+                    OperationKind::Move => e.destination.clone().unwrap_or(e.source.clone()),
+                    OperationKind::Trash => e
+                        .metadata
+                        .trash_path
+                        .clone()
+                        .unwrap_or(e.destination.clone().unwrap_or(e.source.clone())),
+                    OperationKind::Mkdir => e.source.clone(),
+                    OperationKind::Rename => e.destination.clone().unwrap_or(e.source.clone()),
+                    OperationKind::RenameMany => e.destination.clone().unwrap_or(e.source.clone()),
+                    OperationKind::Symlink => e.destination.clone().unwrap_or(e.source.clone()),
+                    OperationKind::Hardlink => e.destination.clone().unwrap_or(e.source.clone()),
+                    OperationKind::Delete => PathBuf::new(), // Won't be used
+                }
+            })
+            .collect();
 
         let destination = match self.operation_kind {
             OperationKind::Move | OperationKind::Rename => Some(self.entries[0].source.clone()),
@@ -430,7 +452,7 @@ mod tests {
 
     #[test]
     fn test_cannot_undo_delete() {
-        let mut journal = Journal::new(Uuid::new_v4(), OperationKind::Delete);
+        let journal = Journal::new(Uuid::new_v4(), OperationKind::Delete);
         assert!(journal.inverse_operation().is_none());
     }
 }

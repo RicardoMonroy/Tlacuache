@@ -9,8 +9,8 @@ pub mod clipboard;
 pub mod complete;
 pub mod config;
 pub mod entry;
-pub mod filter;
 pub mod filetype;
+pub mod filter;
 pub mod fs;
 pub mod history;
 pub mod keymap;
@@ -26,12 +26,14 @@ pub mod undo;
 pub use age::AgeBucket;
 pub use config::Config;
 pub use entry::{FileEntry, FileType};
-pub use filter::filter_entries;
 pub use filetype::{FileTypeCategory, get_file_category, get_mime_type};
+pub use filter::filter_entries;
 pub use history::History;
 pub use keymap::{Action, Key, KeyMap, KeyName};
-pub use shell::{Shell, build_shell_command, escape_for_shell, escape_path_for_shell, parse_shell_command};
-pub use sort::{sort_entries, SortBy, SortOrder};
+pub use shell::{
+    Shell, build_shell_command, escape_for_shell, escape_path_for_shell, parse_shell_command,
+};
+pub use sort::{SortBy, SortOrder, sort_entries};
 pub use theme::{Theme, ThemeColor};
 
 #[cfg(test)]

@@ -1,8 +1,8 @@
+use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph, Tabs};
-use ratatui::Frame;
 
 use crate::app::{App, Panel};
 use crate::ui::tab_page::PathCompletion;
@@ -12,24 +12,20 @@ use tlacuache_tui_core::preview::text::sanitize_line;
 use tlacuache_tui_core::theme::Theme;
 
 /// Preview position relative to panel content
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum PreviewPosition {
     /// Preview at bottom of panel
+    #[default]
     Bottom,
     /// Preview at right of panel
     Right,
 }
 
-impl Default for PreviewPosition {
-    fn default() -> Self {
-        Self::Bottom
-    }
-}
-
 /// Focus area for keyboard navigation
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum FocusArea {
     /// Left panel has focus
+    #[default]
     LeftPanel,
     /// Right panel has focus
     RightPanel,
@@ -41,12 +37,6 @@ pub enum FocusArea {
     Terminal,
 }
 
-impl Default for FocusArea {
-    fn default() -> Self {
-        Self::LeftPanel
-    }
-}
-
 /// Calculate layout for the entire application
 pub fn calculate_layout(app: &App, area: Rect) -> LayoutResult {
     let mut result = LayoutResult::default();
@@ -55,7 +45,11 @@ pub fn calculate_layout(app: &App, area: Rect) -> LayoutResult {
     let footer_height = if app.ops.is_busy() { 1 } else { 0 };
     let vertical = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Min(0), Constraint::Length(footer_height)])
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Min(0),
+            Constraint::Length(footer_height),
+        ])
         .split(area);
     result.header = vertical[0];
     result.main_area = vertical[1];
@@ -63,7 +57,9 @@ pub fn calculate_layout(app: &App, area: Rect) -> LayoutResult {
 
     // Sidebar width: what the user chose, at most half the screen
     let sidebar_width = if app.sidebar_visible {
-        app.sidebar_width.min(area.width / 2).max(crate::app::SIDEBAR_MIN_WIDTH)
+        app.sidebar_width
+            .min(area.width / 2)
+            .max(crate::app::SIDEBAR_MIN_WIDTH)
     } else {
         0
     };
@@ -137,9 +133,16 @@ pub struct PanelRenderOptions {
 pub fn panel_render_options(app: &App, index: usize) -> PanelRenderOptions {
     let active = app.active_panel_index == index;
     PanelRenderOptions {
-        focused: active && matches!(app.focus, FocusArea::LeftPanel | FocusArea::RightPanel | FocusArea::PathBar),
+        focused: active
+            && matches!(
+                app.focus,
+                FocusArea::LeftPanel | FocusArea::RightPanel | FocusArea::PathBar
+            ),
         editing_path: active && app.focus == FocusArea::PathBar,
-        terminal_focused: active && app.focus == FocusArea::Terminal && app.dialog.is_none() && app.help.is_none(),
+        terminal_focused: active
+            && app.focus == FocusArea::Terminal
+            && app.dialog.is_none()
+            && app.help.is_none(),
         preview_visible: app.preview_visible,
         preview_position: app.preview_position,
         max_text_bytes: app.config.preview.max_text_bytes,
@@ -169,7 +172,9 @@ pub fn panel_areas(panel: &Panel, area: Rect, opts: PanelRenderOptions) -> Panel
 
     // Vertical split: tabs | body | terminal
     let terminal_height = if panel.terminal_visible {
-        ((inner.height as f32 * panel.terminal_height_ratio) as u16).max(3).min(inner.height / 2)
+        ((inner.height as f32 * panel.terminal_height_ratio) as u16)
+            .max(3)
+            .min(inner.height / 2)
     } else {
         0
     };
@@ -207,7 +212,8 @@ pub fn panel_areas(panel: &Panel, area: Rect, opts: PanelRenderOptions) -> Panel
                     .direction(Direction::Horizontal)
                     .constraints(if opts.max_preview_width > 0 {
                         // +1 for the separator column
-                        let width = (body.width * 45 / 100).min(opts.max_preview_width.saturating_add(1));
+                        let width =
+                            (body.width * 45 / 100).min(opts.max_preview_width.saturating_add(1));
                         [Constraint::Min(0), Constraint::Length(width)]
                     } else {
                         [Constraint::Percentage(55), Constraint::Percentage(45)]
@@ -225,7 +231,13 @@ pub fn panel_areas(panel: &Panel, area: Rect, opts: PanelRenderOptions) -> Panel
         .constraints([Constraint::Min(0), Constraint::Length(1)])
         .split(list_column);
 
-    PanelAreas { tab_bar, list: list_rows[0], status: list_rows[1], preview, terminal }
+    PanelAreas {
+        tab_bar,
+        list: list_rows[0],
+        status: list_rows[1],
+        preview,
+        terminal,
+    }
 }
 
 /// Render the main application layout
@@ -233,20 +245,42 @@ pub fn render_layout(app: &mut App, frame: &mut Frame) {
     let area = frame.area();
     let layout = calculate_layout(app, area);
     let theme = &app.theme;
-    frame.render_widget(Block::default().style(fg(theme.foreground).bg(color(theme.background))), area);
+    frame.render_widget(
+        Block::default().style(fg(theme.foreground).bg(color(theme.background))),
+        area,
+    );
 
     render_header(app, frame, layout.header);
 
     if let Some(sidebar_area) = layout.sidebar {
-        app.sidebar.render(frame, sidebar_area, app.focus == FocusArea::Sidebar, &app.theme);
+        app.sidebar.render(
+            frame,
+            sidebar_area,
+            app.focus == FocusArea::Sidebar,
+            &app.theme,
+        );
     }
 
     let left_options = panel_render_options(app, 0);
     let right_options = panel_render_options(app, 1);
 
-    render_panel(frame, &mut app.left_panel, layout.left_panel, left_options, &app.cut_paths, &app.theme);
+    render_panel(
+        frame,
+        &mut app.left_panel,
+        layout.left_panel,
+        left_options,
+        &app.cut_paths,
+        &app.theme,
+    );
     if let (Some(right_area), Some(right_panel)) = (layout.right_panel, app.right_panel.as_mut()) {
-        render_panel(frame, right_panel, right_area, right_options, &app.cut_paths, &app.theme);
+        render_panel(
+            frame,
+            right_panel,
+            right_area,
+            right_options,
+            &app.cut_paths,
+            &app.theme,
+        );
     }
 
     if let Some(footer) = layout.footer {
@@ -282,16 +316,30 @@ pub fn render_header(app: &App, frame: &mut Frame, area: Rect) {
         (Action::NewDirectory, "carpeta"),
         (Action::Trash, "papelera"),
         (Action::MarkDown, "marcar"),
-        (Action::ToggleDualPane, if app.dual_pane { "1 panel" } else { "2 paneles" }),
+        (
+            Action::ToggleDualPane,
+            if app.dual_pane {
+                "1 panel"
+            } else {
+                "2 paneles"
+            },
+        ),
         (Action::FocusPathBar, "ruta"),
         (Action::ToggleHidden, "ocultos"),
         (Action::Quit, "salir"),
     ];
     // Actions left without keys in the config get no hint
-    let hints: Vec<(String, &str)> =
-        hints.iter().filter_map(|(action, label)| Some((app.key_hint(*action)?, *label))).collect();
+    let hints: Vec<(String, &str)> = hints
+        .iter()
+        .filter_map(|(action, label)| Some((app.key_hint(*action)?, *label)))
+        .collect();
     let mut spans = vec![
-        Span::styled(" Tlacuache ", fg(theme.background).bg(color(theme.accent)).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            " Tlacuache ",
+            fg(theme.background)
+                .bg(color(theme.accent))
+                .add_modifier(Modifier::BOLD),
+        ),
         Span::raw(" "),
     ];
     for (i, (k, label)) in hints.iter().enumerate() {
@@ -301,7 +349,10 @@ pub fn render_header(app: &App, frame: &mut Frame, area: Rect) {
         spans.push(Span::styled(k.as_str(), key));
         spans.push(Span::styled(format!(" {}", label), text));
     }
-    frame.render_widget(Paragraph::new(Line::from(spans)).style(pair(theme.header)), area);
+    frame.render_widget(
+        Paragraph::new(Line::from(spans)).style(pair(theme.header)),
+        area,
+    );
 }
 
 /// Render a panel: one border around tab bar, file list, status line, preview and terminal;
@@ -314,7 +365,11 @@ pub fn render_panel(
     cut: &std::collections::HashSet<String>,
     theme: &Theme,
 ) {
-    let border_color = if opts.focused { theme.border_focus() } else { theme.border_normal() };
+    let border_color = if opts.focused {
+        theme.border_focus()
+    } else {
+        theme.border_normal()
+    };
     let tab = panel.active_tab();
 
     let title = if let (true, Some(input)) = (opts.editing_path, tab.path_input.as_ref()) {
@@ -365,7 +420,11 @@ pub fn render_panel(
             .borders(Borders::TOP)
             .border_style(separator)
             .title(Span::styled(
-                if panel.terminal_desynced { " Terminal [↺] " } else { " Terminal " },
+                if panel.terminal_desynced {
+                    " Terminal [↺] "
+                } else {
+                    " Terminal "
+                },
                 title_style,
             ));
         let inner = block.inner(areas.terminal);
@@ -373,7 +432,9 @@ pub fn render_panel(
         if let Some(terminal) = panel.terminal.as_mut() {
             match terminal.resize(inner.height, inner.width) {
                 Ok(()) => terminal.render(frame, inner, opts.terminal_focused),
-                Err(_) => frame.render_widget(Paragraph::new("No se pudo ajustar la terminal"), inner),
+                Err(_) => {
+                    frame.render_widget(Paragraph::new("No se pudo ajustar la terminal"), inner)
+                }
             }
         }
     }
@@ -392,7 +453,8 @@ fn render_preview_area(
     const DETAILS_WIDTH: u16 = 34;
     const DETAILS_HEIGHT: u16 = 6;
 
-    let (outer_border, direction, details_size, details_border, fits) = match opts.preview_position {
+    let (outer_border, direction, details_size, details_border, fits) = match opts.preview_position
+    {
         PreviewPosition::Bottom => (
             Borders::TOP,
             Direction::Horizontal,
@@ -440,7 +502,11 @@ fn render_preview_area(
 
 /// Render the tab strip of a panel (one line, no border)
 fn render_tab_bar(panel: &Panel, frame: &mut Frame, area: Rect, theme: &Theme) {
-    let titles: Vec<Line> = panel.tabs.iter().map(|tab| Line::from(tab_label(&tab.title))).collect();
+    let titles: Vec<Line> = panel
+        .tabs
+        .iter()
+        .map(|tab| Line::from(tab_label(&tab.title)))
+        .collect();
 
     let tabs = Tabs::new(titles)
         .select(panel.active_tab_index)
@@ -453,7 +519,12 @@ fn render_tab_bar(panel: &Panel, frame: &mut Frame, area: Rect, theme: &Theme) {
 }
 
 /// Path bar Tab-completion candidates, drawn over the tab strip while cycling
-fn render_completion_bar(completion: &PathCompletion, frame: &mut Frame, area: Rect, theme: &Theme) {
+fn render_completion_bar(
+    completion: &PathCompletion,
+    frame: &mut Frame,
+    area: Rect,
+    theme: &Theme,
+) {
     const MAX: usize = 8;
     let n = completion.matches.len();
     let selected = completion.selected.unwrap_or(0);
@@ -464,11 +535,18 @@ fn render_completion_bar(completion: &PathCompletion, frame: &mut Frame, area: R
         spans.push(Span::styled("… ", fg(theme.foreground_inactive)));
     }
     for (i, name) in completion.matches.iter().enumerate().skip(start).take(MAX) {
-        let style = if completion.selected == Some(i) { pair(theme.selection) } else { fg(theme.files.directory) };
+        let style = if completion.selected == Some(i) {
+            pair(theme.selection)
+        } else {
+            fg(theme.files.directory)
+        };
         spans.push(Span::styled(format!(" {}/ ", sanitize_line(name)), style));
     }
     if start + MAX < n {
-        spans.push(Span::styled(format!(" +{}", n - start - MAX), fg(theme.foreground_inactive)));
+        spans.push(Span::styled(
+            format!(" +{}", n - start - MAX),
+            fg(theme.foreground_inactive),
+        ));
     }
     frame.render_widget(Paragraph::new(Line::from(spans)), area);
 }

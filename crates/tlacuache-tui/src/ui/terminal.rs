@@ -30,7 +30,14 @@ struct DirectoryCallbacks {
 }
 
 impl vt100::Callbacks for DirectoryCallbacks {
-    fn unhandled_csi(&mut self, _: &mut vt100::Screen, i1: Option<u8>, i2: Option<u8>, params: &[&[u16]], c: char) {
+    fn unhandled_csi(
+        &mut self,
+        _: &mut vt100::Screen,
+        i1: Option<u8>,
+        i2: Option<u8>,
+        params: &[&[u16]],
+        c: char,
+    ) {
         // Fish waits for primary device attributes before displaying its first prompt.
         if c == 'c' && i1.is_none() && i2.is_none() && (params.is_empty() || params == [&[0][..]]) {
             self.replies.extend_from_slice(b"\x1b[?1;2c");
@@ -42,10 +49,10 @@ impl vt100::Callbacks for DirectoryCallbacks {
             return;
         }
         let payload = params[1..].join(&b';');
-        if let Ok(payload) = std::str::from_utf8(&payload) {
-            if let Some(path) = parse_osc7(payload) {
-                self.cwd.lock().unwrap().push_back(path);
-            }
+        if let Ok(payload) = std::str::from_utf8(&payload)
+            && let Some(path) = parse_osc7(payload)
+        {
+            self.cwd.lock().unwrap().push_back(path);
         }
     }
 }
@@ -78,7 +85,12 @@ impl EmbeddedTerminal {
         Self::spawn_command(cwd, CommandBuilder::new(shell), rows, cols)
     }
 
-    pub(crate) fn spawn_command(cwd: &Path, mut command: CommandBuilder, rows: u16, cols: u16) -> Result<Self> {
+    pub(crate) fn spawn_command(
+        cwd: &Path,
+        mut command: CommandBuilder,
+        rows: u16,
+        cols: u16,
+    ) -> Result<Self> {
         let (rows, cols) = (rows.max(1), cols.max(1));
         let pair = native_pty_system().openpty(pty_size(rows, cols))?;
         let executable = PathBuf::from(&command.get_argv()[0]);
@@ -147,46 +159,56 @@ impl EmbeddedTerminal {
         let exited = Arc::clone(&terminal.exited);
         let stopping = Arc::clone(&terminal.stopping);
         let writer = Arc::clone(&terminal.writer);
-        terminal.reader = Some(thread::Builder::new().name("terminal-reader".into()).spawn(move || {
-            let mut bytes = [0; 8192];
-            while !stopping.load(Ordering::Acquire) {
-                // Poll before reading so Drop can join even if a descendant keeps the slave open.
-                let mut pollfd = libc::pollfd {
-                    fd,
-                    events: libc::POLLIN,
-                    revents: 0,
-                };
-                // SAFETY: fd stays open until this thread is joined; pollfd is valid for one entry.
-                let ready = unsafe { libc::poll(&mut pollfd, 1, 50) };
-                if ready == 0 {
-                    continue;
-                }
-                if ready < 0 {
-                    if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
-                        continue;
-                    }
-                    break;
-                }
-                match reader.read(&mut bytes) {
-                    Ok(0) => break,
-                    Ok(len) => {
-                        let Ok(mut parser) = parser.lock() else { break };
-                        parser.process(&bytes[..len]);
-                        let replies = std::mem::take(&mut parser.callbacks_mut().replies);
-                        drop(parser);
-                        if !replies.is_empty() {
-                            let Ok(mut writer) = writer.lock() else { break };
-                            if writer.write_all(&replies).and_then(|_| writer.flush()).is_err() {
-                                break;
+        terminal.reader = Some(
+            thread::Builder::new()
+                .name("terminal-reader".into())
+                .spawn(move || {
+                    let mut bytes = [0; 8192];
+                    while !stopping.load(Ordering::Acquire) {
+                        // Poll before reading so Drop can join even if a descendant keeps the slave open.
+                        let mut pollfd = libc::pollfd {
+                            fd,
+                            events: libc::POLLIN,
+                            revents: 0,
+                        };
+                        // SAFETY: fd stays open until this thread is joined; pollfd is valid for one entry.
+                        let ready = unsafe { libc::poll(&mut pollfd, 1, 50) };
+                        if ready == 0 {
+                            continue;
+                        }
+                        if ready < 0 {
+                            if std::io::Error::last_os_error().kind()
+                                == std::io::ErrorKind::Interrupted
+                            {
+                                continue;
                             }
+                            break;
+                        }
+                        match reader.read(&mut bytes) {
+                            Ok(0) => break,
+                            Ok(len) => {
+                                let Ok(mut parser) = parser.lock() else { break };
+                                parser.process(&bytes[..len]);
+                                let replies = std::mem::take(&mut parser.callbacks_mut().replies);
+                                drop(parser);
+                                if !replies.is_empty() {
+                                    let Ok(mut writer) = writer.lock() else { break };
+                                    if writer
+                                        .write_all(&replies)
+                                        .and_then(|_| writer.flush())
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                }
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                            Err(_) => break,
                         }
                     }
-                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(_) => break,
-                }
-            }
-            exited.store(true, Ordering::Release);
-        })?);
+                    exited.store(true, Ordering::Release);
+                })?,
+        );
         Ok(terminal)
     }
 
@@ -221,7 +243,11 @@ impl EmbeddedTerminal {
         let size = (rows.max(1), cols.max(1));
         if self.size != size {
             self.master.resize(pty_size(size.0, size.1))?;
-            self.parser.lock().unwrap().screen_mut().set_size(size.0, size.1);
+            self.parser
+                .lock()
+                .unwrap()
+                .screen_mut()
+                .set_size(size.0, size.1);
             self.size = size;
         }
         Ok(())
@@ -316,8 +342,12 @@ fn render_screen(screen: &vt100::Screen, frame: &mut Frame, area: Rect, focused:
         for col in 0..area.width {
             let target = &mut frame.buffer_mut()[(area.x + col, area.y + row)];
             target.reset();
-            let Some(cell) = screen.cell(row, col) else { continue };
-            let mut style = Style::default().fg(color(cell.fgcolor())).bg(color(cell.bgcolor()));
+            let Some(cell) = screen.cell(row, col) else {
+                continue;
+            };
+            let mut style = Style::default()
+                .fg(color(cell.fgcolor()))
+                .bg(color(cell.bgcolor()));
             for (enabled, modifier) in [
                 (cell.bold(), Modifier::BOLD),
                 (cell.italic(), Modifier::ITALIC),
@@ -330,7 +360,9 @@ fn render_screen(screen: &vt100::Screen, frame: &mut Frame, area: Rect, focused:
             }
             target.set_style(style);
             // Ratatui emits the leading wide cell and skips its continuation.
-            if !cell.is_wide_continuation() && !(cell.is_wide() && col + 1 >= area.width) && !cell.contents().is_empty()
+            if !cell.is_wide_continuation()
+                && !(cell.is_wide() && col + 1 >= area.width)
+                && !cell.contents().is_empty()
             {
                 target.set_symbol(&sanitize_line(cell.contents()));
             }
@@ -449,7 +481,10 @@ mod tests {
             assert_eq!(cwd.lock().unwrap().pop_front(), Some(PathBuf::from("/a b")));
         }
         parser.process("\x1b]7;file:///á;a;b\x07".as_bytes());
-        assert_eq!(cwd.lock().unwrap().pop_front(), Some(PathBuf::from("/á;a;b")));
+        assert_eq!(
+            cwd.lock().unwrap().pop_front(),
+            Some(PathBuf::from("/á;a;b"))
+        );
         parser.process(b"\x1b]9;file:///ignored\x07\x1b]7;file://remote.invalid/tmp\x07");
         assert!(cwd.lock().unwrap().is_empty());
         parser.process(b"\x1b[0c");
@@ -512,7 +547,11 @@ mod tests {
             ),
         };
         if shell == "zsh" {
-            std::fs::write(rc_dir.join(".zshenv"), "export TLACUACHE_ENV_MARKER=loaded\n").unwrap();
+            std::fs::write(
+                rc_dir.join(".zshenv"),
+                "export TLACUACHE_ENV_MARKER=loaded\n",
+            )
+            .unwrap();
         }
         let rc_file = match shell {
             "bash" => rc_dir.join(".bashrc"),
@@ -537,9 +576,15 @@ mod tests {
         let mut terminal = EmbeddedTerminal::spawn_command(home.path(), command, 12, 200).unwrap();
         wait_for_cwd(&terminal, home.path());
         assert!(terminal.shell_in_foreground());
-        terminal.write(b"printf '%s' \"$TLACUACHE_MARKER\" > marker\r").unwrap();
+        terminal
+            .write(b"printf '%s' \"$TLACUACHE_MARKER\" > marker\r")
+            .unwrap();
         let start = Instant::now();
-        while std::fs::read_to_string(home.path().join("marker")).ok().as_deref() != Some("loaded") {
+        while std::fs::read_to_string(home.path().join("marker"))
+            .ok()
+            .as_deref()
+            != Some("loaded")
+        {
             assert!(
                 start.elapsed() < Duration::from_secs(5),
                 "{shell}: marker {:?}, screen {:?}",
@@ -548,7 +593,13 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(10));
         }
-        let paths = ["a b", "comilla's", "$dólar;por%ciento", "-inicial", "México"];
+        let paths = [
+            "a b",
+            "comilla's",
+            "$dólar;por%ciento",
+            "-inicial",
+            "México",
+        ];
         for name in paths {
             let target = home.path().join(name);
             std::fs::create_dir(&target).unwrap();
@@ -702,7 +753,15 @@ mod tests {
         });
         terminal.write(b"printf 'cwd:%s\\n' \"$PWD\"\n").unwrap();
         let expected = format!("cwd:{}", dir.path().display());
-        wait_for(|| terminal.parser.lock().unwrap().screen().contents().contains(&expected));
+        wait_for(|| {
+            terminal
+                .parser
+                .lock()
+                .unwrap()
+                .screen()
+                .contents()
+                .contains(&expected)
+        });
         terminal
             .write(b"printf 'env:%s:%s\\n' \"$TERM\" \"$COLORTERM\"\n")
             .unwrap();
@@ -721,7 +780,15 @@ mod tests {
         assert_eq!(terminal.master.get_size().unwrap().cols, 63);
         assert_eq!(terminal.parser.lock().unwrap().screen().size(), (15, 63));
         terminal.write(b"stty size\n").unwrap();
-        wait_for(|| terminal.parser.lock().unwrap().screen().contents().contains("15 63"));
+        wait_for(|| {
+            terminal
+                .parser
+                .lock()
+                .unwrap()
+                .screen()
+                .contents()
+                .contains("15 63")
+        });
         terminal.write(b"exit\n").unwrap();
         wait_for(|| terminal.has_exited());
         assert!(terminal.child.try_wait().unwrap().is_some());
@@ -737,7 +804,10 @@ mod tests {
         assert!(start.elapsed() < Duration::from_secs(2));
         // SAFETY: kill with signal 0 only checks whether this process still exists.
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
-        assert_eq!(std::io::Error::last_os_error().raw_os_error(), Some(libc::ESRCH));
+        assert_eq!(
+            std::io::Error::last_os_error().raw_os_error(),
+            Some(libc::ESRCH)
+        );
     }
 
     #[test]

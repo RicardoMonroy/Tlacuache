@@ -17,10 +17,16 @@ pub fn matching_dirs(names: &[String], prefix: &str, show_hidden: bool) -> Vec<S
     let allow_hidden = show_hidden || prefix.starts_with('.');
     let visible = || names.iter().filter(|n| allow_hidden || !n.starts_with('.'));
 
-    let mut matches: Vec<String> = visible().filter(|n| n.starts_with(prefix)).cloned().collect();
+    let mut matches: Vec<String> = visible()
+        .filter(|n| n.starts_with(prefix))
+        .cloned()
+        .collect();
     if matches.is_empty() {
         let lower = prefix.to_lowercase();
-        matches = visible().filter(|n| n.to_lowercase().starts_with(&lower)).cloned().collect();
+        matches = visible()
+            .filter(|n| n.to_lowercase().starts_with(&lower))
+            .cloned()
+            .collect();
     }
     matches.sort_by(|a, b| natord::compare(a, b));
     matches
@@ -80,7 +86,10 @@ mod tests {
         let all = names(&[".config", "cosas", ".cache"]);
         assert_eq!(matching_dirs(&all, "", false), ["cosas"]);
         assert_eq!(matching_dirs(&all, ".c", false), [".cache", ".config"]);
-        assert_eq!(matching_dirs(&all, "", true), [".cache", ".config", "cosas"]);
+        assert_eq!(
+            matching_dirs(&all, "", true),
+            [".cache", ".config", "cosas"]
+        );
     }
 
     #[test]

@@ -49,12 +49,11 @@ pub async fn list_directory_std(path: &Path, options: ListingOptions) -> Result<
             let entry = entry?;
             let path = entry.path();
 
-            if !options.show_hidden {
-                if let Some(name) = path.file_name().and_then(|n| n.to_str()) {
-                    if name.starts_with('.') {
-                        continue;
-                    }
-                }
+            if !options.show_hidden
+                && let Some(name) = path.file_name().and_then(|n| n.to_str())
+                && name.starts_with('.')
+            {
+                continue;
             }
 
             if let Ok(file_entry) = file_entry_from_path(&path) {
@@ -84,7 +83,11 @@ fn file_entry_from_path(path: &Path) -> Result<FileEntry> {
         .unwrap_or("")
         .to_string();
 
-    let modified = metadata.modified().ok().map(OffsetDateTime::from).unwrap_or_else(OffsetDateTime::now_utc);
+    let modified = metadata
+        .modified()
+        .ok()
+        .map(OffsetDateTime::from)
+        .unwrap_or_else(OffsetDateTime::now_utc);
     let created = metadata.created().ok().map(OffsetDateTime::from);
 
     let size = if file_type == FileType::File {
@@ -94,7 +97,7 @@ fn file_entry_from_path(path: &Path) -> Result<FileEntry> {
     };
 
     let is_hidden = name.starts_with('.');
-    let readonly = metadata.permissions().readonly();
+    let _readonly = metadata.permissions().readonly();
 
     let mode = {
         use std::os::unix::fs::MetadataExt;
@@ -231,9 +234,7 @@ fn file_entry_from_gio_info(
     let mode = info.attribute_uint32("unix::mode").ok();
     let inode = info.attribute_uint64("unix::inode").ok();
 
-    let owner = info
-        .attribute_string("owner::user")
-        .map(|s| s.to_string());
+    let owner = info.attribute_string("owner::user").map(|s| s.to_string());
 
     Ok(FileEntry {
         id: uuid::Uuid::new_v4(),
@@ -287,12 +288,11 @@ pub async fn list_directory_recursive(
 
             let entry_path = entry.path();
 
-            if !options.show_hidden {
-                if let Some(name) = entry_path.file_name().and_then(|n| n.to_str()) {
-                    if name.starts_with('.') {
-                        continue;
-                    }
-                }
+            if !options.show_hidden
+                && let Some(name) = entry_path.file_name().and_then(|n| n.to_str())
+                && name.starts_with('.')
+            {
+                continue;
             }
 
             if let Ok(file_entry) = file_entry_from_path(entry_path) {
@@ -319,7 +319,9 @@ mod tests {
         std::fs::write(&file1, "content1").unwrap();
         std::fs::write(&file2, "content2").unwrap();
 
-        let listing = list_directory(dir.path(), ListingOptions::default()).await.unwrap();
+        let listing = list_directory(dir.path(), ListingOptions::default())
+            .await
+            .unwrap();
         assert_eq!(listing.entries.len(), 2);
         assert_eq!(listing.path, dir.path());
     }
@@ -332,11 +334,21 @@ mod tests {
         std::fs::write(&visible, "").unwrap();
         std::fs::write(&hidden, "").unwrap();
 
-        let listing = list_directory(dir.path(), ListingOptions::default()).await.unwrap();
+        let listing = list_directory(dir.path(), ListingOptions::default())
+            .await
+            .unwrap();
         assert_eq!(listing.entries.len(), 1);
         assert_eq!(listing.entries[0].name, "visible.txt");
 
-        let listing = list_directory(dir.path(), ListingOptions { show_hidden: true, ..Default::default() }).await.unwrap();
+        let listing = list_directory(
+            dir.path(),
+            ListingOptions {
+                show_hidden: true,
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
         assert_eq!(listing.entries.len(), 2);
     }
 
@@ -348,7 +360,9 @@ mod tests {
         let file = subdir.join("file.txt");
         std::fs::write(&file, "").unwrap();
 
-        let listing = list_directory(dir.path(), ListingOptions::default()).await.unwrap();
+        let listing = list_directory(dir.path(), ListingOptions::default())
+            .await
+            .unwrap();
         assert_eq!(listing.entries.len(), 1);
         assert!(listing.entries[0].file_type == FileType::Directory);
     }

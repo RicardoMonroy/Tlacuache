@@ -22,7 +22,11 @@ pub enum ExternalError {
 
 /// Run `command` and return at most `max_bytes` of its stdout, killing it
 /// after `timeout`
-pub fn run_with_timeout(mut command: Command, timeout: Duration, max_bytes: usize) -> Result<Vec<u8>, ExternalError> {
+pub fn run_with_timeout(
+    mut command: Command,
+    timeout: Duration,
+    max_bytes: usize,
+) -> Result<Vec<u8>, ExternalError> {
     let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -66,13 +70,17 @@ pub fn run_with_timeout(mut command: Command, timeout: Duration, max_bytes: usiz
 
 /// Absolute path, so a name starting with `-` is never read as an option
 fn absolute(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| std::env::current_dir().unwrap_or_default().join(path))
+    path.canonicalize()
+        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_default().join(path))
 }
 
 /// `pdftotext` for the first pages of `path`, text to stdout
 pub fn pdf_command(path: &Path) -> Command {
     let mut command = Command::new("pdftotext");
-    command.args(["-l", "5", "-layout"]).arg(absolute(path)).arg("-");
+    command
+        .args(["-l", "5", "-layout"])
+        .arg(absolute(path))
+        .arg("-");
     command
 }
 
@@ -80,7 +88,14 @@ pub fn pdf_command(path: &Path) -> Command {
 pub fn ffprobe_command(path: &Path) -> Command {
     let mut command = Command::new("ffprobe");
     command
-        .args(["-v", "quiet", "-print_format", "json", "-show_format", "-show_streams"])
+        .args([
+            "-v",
+            "quiet",
+            "-print_format",
+            "json",
+            "-show_format",
+            "-show_streams",
+        ])
         .arg(absolute(path));
     command
 }
@@ -91,10 +106,16 @@ pub fn describe_media(json: &str) -> Option<Vec<(String, String)>> {
     let format = &value["format"];
     let mut rows = Vec::new();
 
-    if let Some(seconds) = format["duration"].as_str().and_then(|d| d.parse::<f64>().ok()) {
+    if let Some(seconds) = format["duration"]
+        .as_str()
+        .and_then(|d| d.parse::<f64>().ok())
+    {
         rows.push(("Duración".to_string(), format_duration(seconds)));
     }
-    if let Some(name) = format["format_long_name"].as_str().or(format["format_name"].as_str()) {
+    if let Some(name) = format["format_long_name"]
+        .as_str()
+        .or(format["format_name"].as_str())
+    {
         rows.push(("Formato".to_string(), name.to_string()));
     }
     for stream in value["streams"].as_array().into_iter().flatten() {
@@ -110,9 +131,16 @@ pub fn describe_media(json: &str) -> Option<Vec<(String, String)>> {
             Some("audio") => {
                 let mut text = codec.to_string();
                 if let Some(channels) = stream["channels"].as_u64() {
-                    text.push_str(&format!(" · {} canal{}", channels, if channels == 1 { "" } else { "es" }));
+                    text.push_str(&format!(
+                        " · {} canal{}",
+                        channels,
+                        if channels == 1 { "" } else { "es" }
+                    ));
                 }
-                if let Some(rate) = stream["sample_rate"].as_str().and_then(|r| r.parse::<f64>().ok()) {
+                if let Some(rate) = stream["sample_rate"]
+                    .as_str()
+                    .and_then(|r| r.parse::<f64>().ok())
+                {
                     text.push_str(&format!(" · {} kHz", rate / 1000.0));
                 }
                 rows.push(("Audio".to_string(), text));
@@ -121,7 +149,10 @@ pub fn describe_media(json: &str) -> Option<Vec<(String, String)>> {
             _ => {}
         }
     }
-    if let Some(bits) = format["bit_rate"].as_str().and_then(|b| b.parse::<f64>().ok()) {
+    if let Some(bits) = format["bit_rate"]
+        .as_str()
+        .and_then(|b| b.parse::<f64>().ok())
+    {
         rows.push(("Bitrate".to_string(), format!("{:.0} kb/s", bits / 1000.0)));
     }
     Some(rows)
@@ -155,11 +186,17 @@ mod tests {
         let mut sleep = Command::new("sleep");
         sleep.arg("5");
         let started = Instant::now();
-        assert_eq!(run_with_timeout(sleep, Duration::from_millis(100), 10), Err(ExternalError::Timeout));
+        assert_eq!(
+            run_with_timeout(sleep, Duration::from_millis(100), 10),
+            Err(ExternalError::Timeout)
+        );
         assert!(started.elapsed() < Duration::from_secs(2));
 
         let missing = Command::new("tlacuache-no-existe");
-        assert_eq!(run_with_timeout(missing, TIMEOUT, 10), Err(ExternalError::Missing));
+        assert_eq!(
+            run_with_timeout(missing, TIMEOUT, 10),
+            Err(ExternalError::Missing)
+        );
     }
 
     #[test]
@@ -168,7 +205,10 @@ mod tests {
         let file = dir.path().join("-v.pdf");
         std::fs::write(&file, "").unwrap();
         for command in [pdf_command(&file), ffprobe_command(&file)] {
-            let path_arg = command.get_args().find(|a| a.to_string_lossy().ends_with("-v.pdf")).unwrap();
+            let path_arg = command
+                .get_args()
+                .find(|a| a.to_string_lossy().ends_with("-v.pdf"))
+                .unwrap();
             assert!(Path::new(path_arg).is_absolute());
         }
     }
@@ -184,7 +224,11 @@ mod tests {
                        "duration": "3725.4", "bit_rate": "5200000"}
         }"#;
         let rows = describe_media(json).unwrap();
-        let get = |label: &str| rows.iter().find(|(l, _)| l == label).map(|(_, v)| v.as_str());
+        let get = |label: &str| {
+            rows.iter()
+                .find(|(l, _)| l == label)
+                .map(|(_, v)| v.as_str())
+        };
         assert_eq!(get("Duración"), Some("1:02:05"));
         assert_eq!(get("Formato"), Some("QuickTime / MOV"));
         assert_eq!(get("Video"), Some("h264 · 1920×1080"));

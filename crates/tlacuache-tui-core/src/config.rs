@@ -130,7 +130,8 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Config::default()),
             Err(e) => return Err(anyhow::anyhow!("No se pudo leer {}: {}", path.display(), e)),
         };
-        toml::from_str(&content).map_err(|e| anyhow::anyhow!("Error en {}: {}", path.display(), e.message()))
+        toml::from_str(&content)
+            .map_err(|e| anyhow::anyhow!("Error en {}: {}", path.display(), e.message()))
     }
 
     /// Get the default configuration directory
@@ -407,7 +408,9 @@ dual_pane = false
     #[test]
     fn test_partial_section_keeps_documented_defaults() {
         // Only dual_pane in [general]: show_hidden must stay false (it used to become true)
-        let config: Config = toml::from_str("[general]\ndual_pane = false\n[preview]\nposition = \"right\"").unwrap();
+        let config: Config =
+            toml::from_str("[general]\ndual_pane = false\n[preview]\nposition = \"right\"")
+                .unwrap();
         assert!(!config.general.show_hidden);
         assert!(!config.general.dual_pane);
         assert_eq!(config.preview.position, PreviewPosition::Right);
@@ -429,7 +432,11 @@ dual_pane = false
         let keys_section = &DEFAULT_CONFIG_TOML[DEFAULT_CONFIG_TOML.find("[keys]").unwrap()..];
         let uncommented: String = keys_section
             .lines()
-            .map(|l| l.strip_prefix("# ").filter(|r| r.contains(" = ")).unwrap_or(l))
+            .map(|l| {
+                l.strip_prefix("# ")
+                    .filter(|r| r.contains(" = "))
+                    .unwrap_or(l)
+            })
             .collect::<Vec<_>>()
             .join("\n");
         let config: Config = toml::from_str(&uncommented).unwrap();
@@ -437,7 +444,12 @@ dual_pane = false
         let (keymap, warnings) = KeyMap::from_config(&config.keys);
         assert!(warnings.is_empty(), "{:?}", warnings);
         for action in Action::all() {
-            assert_eq!(keymap.keys(*action), action.default_keys().as_slice(), "{}", action);
+            assert_eq!(
+                keymap.keys(*action),
+                action.default_keys().as_slice(),
+                "{}",
+                action
+            );
         }
     }
 
@@ -451,7 +463,11 @@ dual_pane = false
         let err = Config::load_from(&path).unwrap_err().to_string();
         assert!(err.contains("config.toml"), "{}", err);
 
-        std::fs::write(&path, "[[favorites]]\ngroup = \"Dev\"\npaths = [\"~/dev\", \"/srv\"]\n").unwrap();
+        std::fs::write(
+            &path,
+            "[[favorites]]\ngroup = \"Dev\"\npaths = [\"~/dev\", \"/srv\"]\n",
+        )
+        .unwrap();
         let config = Config::load_from(&path).unwrap();
         assert_eq!(config.favorites[0].paths, ["~/dev", "/srv"]);
     }

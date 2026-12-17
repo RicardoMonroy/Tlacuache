@@ -3,4 +3,4 @@
 pub mod external;
 pub mod text;
 
-pub use text::{load_preview, PreviewContent, TextPreview};
+pub use text::{PreviewContent, TextPreview, load_preview};

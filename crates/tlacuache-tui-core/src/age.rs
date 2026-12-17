@@ -1,7 +1,7 @@
 //! Relative age calculation with color buckets
 
 use super::entry::FileEntry;
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 
 /// Age bucket for coloring
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

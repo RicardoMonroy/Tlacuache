@@ -3,11 +3,11 @@
 use std::collections::VecDeque;
 
 use ratatui::{
+    Frame,
     layout::{Constraint, Direction, Layout, Rect},
     style::Style,
     text::{Line, Span},
     widgets::{Gauge, Paragraph},
-    Frame,
 };
 use tlacuache_tui_core::fs::ops_runner::{self, OpHandle, OpReport, OpRequest, RunnerEvent};
 use tlacuache_tui_core::theme::Theme;
@@ -55,11 +55,16 @@ impl OpsPanel {
     }
 
     fn start_next(&mut self) {
-        if self.running.is_none() {
-            if let Some(request) = self.queue.pop_front() {
-                let handle = ops_runner::spawn(request.clone());
-                self.running = Some(RunningOp { request, handle, progress: OperationProgress::default(), cancelling: false });
-            }
+        if self.running.is_none()
+            && let Some(request) = self.queue.pop_front()
+        {
+            let handle = ops_runner::spawn(request.clone());
+            self.running = Some(RunningOp {
+                request,
+                handle,
+                progress: OperationProgress::default(),
+                cancelling: false,
+            });
         }
     }
 
@@ -130,7 +135,12 @@ impl OpsPanel {
             0.0
         };
 
-        let mut info = format!(" {} {} de {}", verb, p.completed_files.min(p.total_files), count_label(p.total_files));
+        let mut info = format!(
+            " {} {} de {}",
+            verb,
+            p.completed_files.min(p.total_files),
+            count_label(p.total_files)
+        );
         if p.speed_bytes_per_sec > 0.0 && p.total_bytes > 0 {
             info.push_str(&format!(" · {} · {}", p.format_speed(), p.format_eta()));
         }
@@ -149,8 +159,11 @@ impl OpsPanel {
             .label(format!("{:.0}% {}", ratio * 100.0, current));
         frame.render_widget(gauge, columns[0]);
         frame.render_widget(
-            Paragraph::new(Line::from(Span::styled(info, fg(theme.status_bar.foreground))))
-                .style(Style::default().bg(color(theme.status_bar.background))),
+            Paragraph::new(Line::from(Span::styled(
+                info,
+                fg(theme.status_bar.foreground),
+            )))
+            .style(Style::default().bg(color(theme.status_bar.background))),
             columns[1],
         );
     }
@@ -174,7 +187,10 @@ pub fn summarize(request: &OpRequest, report: &OpReport) -> String {
     match report.errors.len() {
         0 => {}
         1 => text.push_str(&format!(" · error: {}", report.errors[0])),
-        n => text.push_str(&format!(" · {} errores, el primero: {}", n, report.errors[0])),
+        n => text.push_str(&format!(
+            " · {} errores, el primero: {}",
+            n, report.errors[0]
+        )),
     }
     text
 }
@@ -192,8 +208,14 @@ mod tests {
         std::fs::create_dir(&dst).unwrap();
 
         let mut panel = OpsPanel::new();
-        panel.enqueue(OpRequest::Copy { sources: vec![src.clone()], dest_dir: dst.clone() });
-        panel.enqueue(OpRequest::Move { sources: vec![src.clone()], dest_dir: dst.join("..").join("dst") });
+        panel.enqueue(OpRequest::Copy {
+            sources: vec![src.clone()],
+            dest_dir: dst.clone(),
+        });
+        panel.enqueue(OpRequest::Move {
+            sources: vec![src.clone()],
+            dest_dir: dst.join("..").join("dst"),
+        });
         assert!(panel.is_busy());
 
         let mut finished = Vec::new();
@@ -215,6 +237,9 @@ mod tests {
         assert!(matches!(finished[0].0, OpRequest::Copy { .. }));
         assert_eq!(finished[0].1.done, 1);
         assert_eq!(finished[1].1.skipped, 1);
-        assert_eq!(summarize(&finished[1].0, &finished[1].1), "Movidos: 0 elementos · 1 omitidos");
+        assert_eq!(
+            summarize(&finished[1].0, &finished[1].1),
+            "Movidos: 0 elementos · 1 omitidos"
+        );
     }
 }

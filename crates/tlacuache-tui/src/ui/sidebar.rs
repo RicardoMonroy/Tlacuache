@@ -1,16 +1,16 @@
 use anyhow::Result;
-use crossterm::event::{KeyEvent, KeyCode, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::{
+    Frame,
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, List, ListItem, ListState},
-    Frame,
 };
 use std::path::PathBuf;
 
-use tlacuache_tui_core::config::{expand_home, FavoriteGroup};
-use tlacuache_tui_core::fs::{format_bytes, mounted_volumes, usage_bar, UsageLevel, Volume};
+use tlacuache_tui_core::config::{FavoriteGroup, expand_home};
+use tlacuache_tui_core::fs::{UsageLevel, Volume, format_bytes, mounted_volumes, usage_bar};
 use tlacuache_tui_core::theme::Theme;
 
 use crate::ui::theme::{color, fg};
@@ -64,9 +64,9 @@ impl Sidebar {
     /// Load places (home, XDG directories, trash)
     fn load_places(&mut self) {
         use dirs;
-        
+
         self.places.clear();
-        
+
         // Home directory
         if let Some(home) = dirs::home_dir() {
             self.places.push(SidebarEntry {
@@ -76,63 +76,63 @@ impl Sidebar {
                 entry_type: SidebarEntryType::Place,
             });
         }
-        
+
         // XDG directories
-        if let Some(downloads) = dirs::download_dir() {
-            if downloads != dirs::home_dir().unwrap_or_default() {
-                self.places.push(SidebarEntry {
-                    name: "Descargas".to_string(),
-                    path: downloads,
-                    icon: "",
-                    entry_type: SidebarEntryType::Place,
-                });
-            }
+        if let Some(downloads) = dirs::download_dir()
+            && downloads != dirs::home_dir().unwrap_or_default()
+        {
+            self.places.push(SidebarEntry {
+                name: "Descargas".to_string(),
+                path: downloads,
+                icon: "",
+                entry_type: SidebarEntryType::Place,
+            });
         }
-        
-        if let Some(documents) = dirs::document_dir() {
-            if documents != dirs::home_dir().unwrap_or_default() {
-                self.places.push(SidebarEntry {
-                    name: "Documentos".to_string(),
-                    path: documents,
-                    icon: "",
-                    entry_type: SidebarEntryType::Place,
-                });
-            }
+
+        if let Some(documents) = dirs::document_dir()
+            && documents != dirs::home_dir().unwrap_or_default()
+        {
+            self.places.push(SidebarEntry {
+                name: "Documentos".to_string(),
+                path: documents,
+                icon: "",
+                entry_type: SidebarEntryType::Place,
+            });
         }
-        
-        if let Some(pictures) = dirs::picture_dir() {
-            if pictures != dirs::home_dir().unwrap_or_default() {
-                self.places.push(SidebarEntry {
-                    name: "Imágenes".to_string(),
-                    path: pictures,
-                    icon: "",
-                    entry_type: SidebarEntryType::Place,
-                });
-            }
+
+        if let Some(pictures) = dirs::picture_dir()
+            && pictures != dirs::home_dir().unwrap_or_default()
+        {
+            self.places.push(SidebarEntry {
+                name: "Imágenes".to_string(),
+                path: pictures,
+                icon: "",
+                entry_type: SidebarEntryType::Place,
+            });
         }
-        
-        if let Some(videos) = dirs::video_dir() {
-            if videos != dirs::home_dir().unwrap_or_default() {
-                self.places.push(SidebarEntry {
-                    name: "Vídeos".to_string(),
-                    path: videos,
-                    icon: "",
-                    entry_type: SidebarEntryType::Place,
-                });
-            }
+
+        if let Some(videos) = dirs::video_dir()
+            && videos != dirs::home_dir().unwrap_or_default()
+        {
+            self.places.push(SidebarEntry {
+                name: "Vídeos".to_string(),
+                path: videos,
+                icon: "",
+                entry_type: SidebarEntryType::Place,
+            });
         }
-        
-        if let Some(music) = dirs::audio_dir() {
-            if music != dirs::home_dir().unwrap_or_default() {
-                self.places.push(SidebarEntry {
-                    name: "Música".to_string(),
-                    path: music,
-                    icon: "",
-                    entry_type: SidebarEntryType::Place,
-                });
-            }
+
+        if let Some(music) = dirs::audio_dir()
+            && music != dirs::home_dir().unwrap_or_default()
+        {
+            self.places.push(SidebarEntry {
+                name: "Música".to_string(),
+                path: music,
+                icon: "",
+                entry_type: SidebarEntryType::Place,
+            });
         }
-        
+
         // Trash
         if let Some(home) = dirs::home_dir() {
             let trash = home.join(".local/share/Trash");
@@ -154,10 +154,17 @@ impl Sidebar {
         self.devices = self
             .volumes
             .iter()
-            .map(|v| SidebarEntry { name: v.display_name(), path: v.mount_point.clone(), icon: "", entry_type: SidebarEntryType::Device })
+            .map(|v| SidebarEntry {
+                name: v.display_name(),
+                path: v.mount_point.clone(),
+                icon: "",
+                entry_type: SidebarEntryType::Device,
+            })
             .collect();
         if self.current_section == SidebarSection::Devices {
-            self.selected_index = self.selected_index.min(self.devices.len().saturating_sub(1));
+            self.selected_index = self
+                .selected_index
+                .min(self.devices.len().saturating_sub(1));
             self.list_state.select(Some(self.selected_index));
         }
     }
@@ -178,8 +185,17 @@ impl Sidebar {
                         .file_name()
                         .map(|n| n.to_string_lossy().to_string())
                         .unwrap_or_else(|| raw.clone());
-                    let name = if group.group.is_empty() { base } else { format!("{} › {}", group.group, base) };
-                    SidebarEntry { name, path, icon: "", entry_type: SidebarEntryType::Favorite }
+                    let name = if group.group.is_empty() {
+                        base
+                    } else {
+                        format!("{} › {}", group.group, base)
+                    };
+                    SidebarEntry {
+                        name,
+                        path,
+                        icon: "",
+                        entry_type: SidebarEntryType::Favorite,
+                    }
                 })
             })
             .collect();
@@ -276,7 +292,12 @@ impl Sidebar {
     /// half to the next; on an entry it selects it and returns its path.
     pub fn click(&mut self, area: Rect, x: u16, y: u16) -> Option<PathBuf> {
         if y == area.y {
-            let title_width = Line::from(vec![Span::raw(" ‹"), Span::raw(self.section_title()), Span::raw("› ")]).width() as u16;
+            let title_width = Line::from(vec![
+                Span::raw(" ‹"),
+                Span::raw(self.section_title()),
+                Span::raw("› "),
+            ])
+            .width() as u16;
             // The block draws its title right after the corner
             if x < area.x + 1 + title_width / 2 {
                 self.previous_section();
@@ -358,60 +379,70 @@ impl Sidebar {
     /// Render the sidebar
     pub fn render(&mut self, frame: &mut Frame, area: Rect, focused: bool, theme: &Theme) {
         self.focused = focused;
-        
+
         // Clone entries to avoid borrow checker issues
         let entries: Vec<SidebarEntry> = match self.current_section {
             SidebarSection::Places => self.places.clone(),
             SidebarSection::Devices => self.devices.clone(),
             SidebarSection::Favorites => self.favorites.clone(),
         };
-        
+
         // Inner width minus the highlight symbol column reserved on every row
         let row_width = area.width.saturating_sub(4) as usize;
         // Same bar width on every row so the bars line up
-        let widest_name = entries.iter().map(|e| Line::from(format!("{} {}", e.icon, e.name)).width()).max().unwrap_or(0);
+        let widest_name = entries
+            .iter()
+            .map(|e| Line::from(format!("{} {}", e.icon, e.name)).width())
+            .max()
+            .unwrap_or(0);
         let bar_width = row_width.saturating_sub(widest_name + 1);
-        let items: Vec<ListItem> = entries.iter().enumerate().map(|(i, entry)| {
-            let style = if self.focused {
-                fg(theme.sidebar.foreground)
-            } else {
-                fg(theme.sidebar.foreground_inactive)
-            };
-            
-            let mut spans = vec![
-                Span::styled(format!("{} ", entry.icon), style),
-                Span::styled(entry.name.clone(), style),
-            ];
-            let usage = (self.current_section == SidebarSection::Devices)
-                .then(|| self.volumes.get(i).and_then(Volume::usage_percent))
-                .flatten();
-            if let Some(percent) = usage {
-                let used = Line::from(spans.clone()).width();
-                let bar = usage_bar(percent, bar_width);
-                if !bar.is_empty() {
-                    let bar_style = match UsageLevel::from_percent(percent) {
-                        UsageLevel::Normal => style,
-                        UsageLevel::Warning => fg(theme.colors.warning),
-                        UsageLevel::Critical => fg(theme.colors.error),
-                    };
-                    let pad = row_width.saturating_sub(used + bar.chars().count());
-                    spans.push(Span::raw(" ".repeat(pad)));
-                    spans.push(Span::styled(bar, bar_style));
+        let items: Vec<ListItem> = entries
+            .iter()
+            .enumerate()
+            .map(|(i, entry)| {
+                let style = if self.focused {
+                    fg(theme.sidebar.foreground)
+                } else {
+                    fg(theme.sidebar.foreground_inactive)
+                };
+
+                let mut spans = vec![
+                    Span::styled(format!("{} ", entry.icon), style),
+                    Span::styled(entry.name.clone(), style),
+                ];
+                let usage = (self.current_section == SidebarSection::Devices)
+                    .then(|| self.volumes.get(i).and_then(Volume::usage_percent))
+                    .flatten();
+                if let Some(percent) = usage {
+                    let used = Line::from(spans.clone()).width();
+                    let bar = usage_bar(percent, bar_width);
+                    if !bar.is_empty() {
+                        let bar_style = match UsageLevel::from_percent(percent) {
+                            UsageLevel::Normal => style,
+                            UsageLevel::Warning => fg(theme.colors.warning),
+                            UsageLevel::Critical => fg(theme.colors.error),
+                        };
+                        let pad = row_width.saturating_sub(used + bar.chars().count());
+                        spans.push(Span::raw(" ".repeat(pad)));
+                        spans.push(Span::styled(bar, bar_style));
+                    }
                 }
-            }
-            
-            ListItem::new(Line::from(spans))
-        }).collect();
-        
+
+                ListItem::new(Line::from(spans))
+            })
+            .collect();
+
         let title = self.section_title();
-        
+
         let (border_style, background) = if focused {
             (fg(theme.border_focus()), theme.sidebar.background)
         } else {
             (fg(theme.border_normal()), theme.sidebar.background_inactive)
         };
         let highlight = if focused {
-            fg(theme.background).bg(color(theme.accent)).add_modifier(Modifier::BOLD)
+            fg(theme.background)
+                .bg(color(theme.accent))
+                .add_modifier(Modifier::BOLD)
         } else {
             fg(theme.selection.foreground).bg(color(theme.selection.background))
         };
@@ -420,7 +451,12 @@ impl Sidebar {
         let status_text = match self.current_section {
             SidebarSection::Places => format!(" {} lugares ", self.places.len()),
             SidebarSection::Devices => match self.volumes.get(self.selected_index) {
-                Some(Volume { total_space: Some(total), available_space: Some(free), fs_type, .. }) => format!(
+                Some(Volume {
+                    total_space: Some(total),
+                    available_space: Some(free),
+                    fs_type,
+                    ..
+                }) => format!(
                     " {} libre de {} · {} ",
                     format_bytes(*free),
                     format_bytes(*total),
@@ -487,7 +523,12 @@ mod tests {
         let mut sidebar = Sidebar::new();
         sidebar.places = ["uno", "dos", "tres"]
             .iter()
-            .map(|n| SidebarEntry { name: n.to_string(), path: PathBuf::from(format!("/{}", n)), icon: "", entry_type: SidebarEntryType::Place })
+            .map(|n| SidebarEntry {
+                name: n.to_string(),
+                path: PathBuf::from(format!("/{}", n)),
+                icon: "",
+                entry_type: SidebarEntryType::Place,
+            })
             .collect();
         let area = Rect::new(0, 1, 20, 10);
         // Border rows and rows past the entries

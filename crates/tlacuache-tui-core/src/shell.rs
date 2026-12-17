@@ -124,7 +124,10 @@ impl Shell {
         match self {
             Shell::Posix => format!("{} &", command),
             Shell::Fish => format!("{} &", command),
-            Shell::PowerShell => format!("Start-Process -NoNewWindow -Command {}", self.quote_arg(command)),
+            Shell::PowerShell => format!(
+                "Start-Process -NoNewWindow -Command {}",
+                self.quote_arg(command)
+            ),
             Shell::Cmd => format!("start /b {}", command),
             Shell::Nushell => format!("{} &", command),
         }
@@ -167,7 +170,11 @@ pub fn parse_osc7(payload: &str) -> Option<PathBuf> {
 }
 
 /// Temporary startup files; unsupported shells need no integration.
-pub fn integration_scripts(executable: &Path, directory: &Path, zdotdir: Option<&Path>) -> Vec<(&'static str, String)> {
+pub fn integration_scripts(
+    executable: &Path,
+    directory: &Path,
+    zdotdir: Option<&Path>,
+) -> Vec<(&'static str, String)> {
     // Encode URI delimiters and terminal controls, retaining readable UTF-8.
     let osc7 = r#"
 _tlacuache_osc7() {
@@ -255,7 +262,31 @@ fn quote_posix(s: &str) -> String {
 
     // Check if the string needs quoting
     let needs_quote = s.chars().any(|c| {
-        c.is_whitespace() || matches!(c, '|' | '&' | ';' | '(' | ')' | '<' | '>' | '$' | '`' | '\\' | '"' | '\'' | '*' | '?' | '[' | ']' | '{' | '}' | '~' | '#' | '=' | '%')
+        c.is_whitespace()
+            || matches!(
+                c,
+                '|' | '&'
+                    | ';'
+                    | '('
+                    | ')'
+                    | '<'
+                    | '>'
+                    | '$'
+                    | '`'
+                    | '\\'
+                    | '"'
+                    | '\''
+                    | '*'
+                    | '?'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '~'
+                    | '#'
+                    | '='
+                    | '%'
+            )
     });
 
     if !needs_quote {
@@ -283,7 +314,31 @@ fn quote_fish(s: &str) -> String {
     }
 
     let needs_quote = s.chars().any(|c| {
-        c.is_whitespace() || matches!(c, '|' | '&' | ';' | '(' | ')' | '<' | '>' | '$' | '`' | '\\' | '"' | '\'' | '*' | '?' | '[' | ']' | '{' | '}' | '~' | '#' | '=' | ',')
+        c.is_whitespace()
+            || matches!(
+                c,
+                '|' | '&'
+                    | ';'
+                    | '('
+                    | ')'
+                    | '<'
+                    | '>'
+                    | '$'
+                    | '`'
+                    | '\\'
+                    | '"'
+                    | '\''
+                    | '*'
+                    | '?'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '~'
+                    | '#'
+                    | '='
+                    | ','
+            )
     });
 
     if !needs_quote {
@@ -311,7 +366,29 @@ fn quote_powershell(s: &str) -> String {
 
     // Check if quoting is needed
     let needs_quote = s.chars().any(|c| {
-        c.is_whitespace() || matches!(c, '|' | '&' | ';' | '(' | ')' | '<' | '>' | '$' | '`' | '"' | '\'' | '*' | '?' | '[' | ']' | '{' | '}' | ',' | '@' | '#')
+        c.is_whitespace()
+            || matches!(
+                c,
+                '|' | '&'
+                    | ';'
+                    | '('
+                    | ')'
+                    | '<'
+                    | '>'
+                    | '$'
+                    | '`'
+                    | '"'
+                    | '\''
+                    | '*'
+                    | '?'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | ','
+                    | '@'
+                    | '#'
+            )
     });
 
     if !needs_quote {
@@ -338,7 +415,16 @@ fn quote_cmd(s: &str) -> String {
     }
 
     // cmd.exe uses double quotes
-    let needs_quote = s.chars().any(|c| c.is_whitespace() || c == '"' || c == '^' || c == '&' || c == '|' || c == '<' || c == '>' || c == '%');
+    let needs_quote = s.chars().any(|c| {
+        c.is_whitespace()
+            || c == '"'
+            || c == '^'
+            || c == '&'
+            || c == '|'
+            || c == '<'
+            || c == '>'
+            || c == '%'
+    });
 
     if !needs_quote {
         return s.to_string();
@@ -364,7 +450,30 @@ fn quote_nushell(s: &str) -> String {
     }
 
     let needs_quote = s.chars().any(|c| {
-        c.is_whitespace() || matches!(c, '|' | '&' | ';' | '(' | ')' | '<' | '>' | '$' | '`' | '"' | '\'' | '*' | '?' | '[' | ']' | '{' | '}' | '~' | '#' | '=' | ',')
+        c.is_whitespace()
+            || matches!(
+                c,
+                '|' | '&'
+                    | ';'
+                    | '('
+                    | ')'
+                    | '<'
+                    | '>'
+                    | '$'
+                    | '`'
+                    | '"'
+                    | '\''
+                    | '*'
+                    | '?'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '~'
+                    | '#'
+                    | '='
+                    | ','
+            )
     });
 
     if !needs_quote {
@@ -470,7 +579,10 @@ mod tests {
     fn osc7_accepts_only_absolute_local_file_uris() {
         let hostname = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap();
         for host in ["", "localhost", hostname.trim()] {
-            assert_eq!(parse_osc7(&format!("file://{host}/tmp")), Some(PathBuf::from("/tmp")));
+            assert_eq!(
+                parse_osc7(&format!("file://{host}/tmp")),
+                Some(PathBuf::from("/tmp"))
+            );
         }
         for uri in [
             "https://localhost/tmp",
@@ -492,8 +604,14 @@ mod tests {
             parse_osc7("file:///a%20b/%C3%A1;%27%24%25/-inicial"),
             Some(PathBuf::from("/a b/á;'$%/-inicial"))
         );
-        assert_eq!(parse_osc7("file://localhost/a b/á;ñ"), Some(PathBuf::from("/a b/á;ñ")));
-        assert_eq!(parse_osc7("file:///a%0Ab%1B"), Some(PathBuf::from("/a\nb\x1b")));
+        assert_eq!(
+            parse_osc7("file://localhost/a b/á;ñ"),
+            Some(PathBuf::from("/a b/á;ñ"))
+        );
+        assert_eq!(
+            parse_osc7("file:///a%0Ab%1B"),
+            Some(PathBuf::from("/a\nb\x1b"))
+        );
     }
 
     #[test]
@@ -535,7 +653,10 @@ mod tests {
     fn test_shell_build_command() {
         let shell = Shell::Posix;
         assert_eq!(shell.build_command("ls", &["-la", "/home"]), "ls -la /home");
-        assert_eq!(shell.build_command("cp", &["file one.txt", "file two.txt"]), "cp 'file one.txt' 'file two.txt'");
+        assert_eq!(
+            shell.build_command("cp", &["file one.txt", "file two.txt"]),
+            "cp 'file one.txt' 'file two.txt'"
+        );
     }
 
     #[test]

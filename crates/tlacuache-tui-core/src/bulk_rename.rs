@@ -64,19 +64,35 @@ fn expand_counters(replace: &str, counter: usize) -> String {
 /// Compute the new names: `find` is a regex (empty = the whole name), every match is
 /// replaced with `replace` (`$1`, `${name}`, `{n}`, `{n:3}`); counters follow `sources` order
 pub fn plan(sources: &[PathBuf], find: &str, replace: &str) -> Plan {
-    let name_of = |p: &PathBuf| p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let regex = if find.is_empty() { Regex::new(r"^(?s:.*)$") } else { Regex::new(find) };
+    let name_of = |p: &PathBuf| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default()
+    };
+    let regex = if find.is_empty() {
+        Regex::new(r"^(?s:.*)$")
+    } else {
+        Regex::new(find)
+    };
     let regex = match regex {
         Ok(r) => r,
         Err(e) => {
             let items = sources
                 .iter()
-                .map(|s| PlanItem { source: s.clone(), name: name_of(s), new_name: name_of(s), problem: None })
+                .map(|s| PlanItem {
+                    source: s.clone(),
+                    name: name_of(s),
+                    new_name: name_of(s),
+                    problem: None,
+                })
                 .collect();
             let text = e.to_string();
             let message = text.lines().last().unwrap_or_default().trim();
             let message = message.strip_prefix("error: ").unwrap_or(message);
-            return Plan { items, error: Some(format!("regex no válida: {}", message)) };
+            return Plan {
+                items,
+                error: Some(format!("regex no válida: {}", message)),
+            };
         }
     };
 
@@ -88,7 +104,12 @@ pub fn plan(sources: &[PathBuf], find: &str, replace: &str) -> Plan {
             let template = expand_counters(replace, i + 1);
             let new_name = regex.replace_all(&name, template.as_str()).into_owned();
             let problem = validate_name(&new_name).err();
-            PlanItem { source: source.clone(), name, new_name, problem }
+            PlanItem {
+                source: source.clone(),
+                name,
+                new_name,
+                problem,
+            }
         })
         .collect();
 
@@ -107,7 +128,10 @@ pub fn plan(sources: &[PathBuf], find: &str, replace: &str) -> Plan {
             let dest = target(item);
             if counts[&dest] > 1 {
                 Some("destino duplicado".to_string())
-            } else if !item.unchanged() && !batch.contains(&dest) && fs::symlink_metadata(&dest).is_ok() {
+            } else if !item.unchanged()
+                && !batch.contains(&dest)
+                && fs::symlink_metadata(&dest).is_ok()
+            {
                 Some("ya existe".to_string())
             } else {
                 None
@@ -124,7 +148,11 @@ pub fn plan(sources: &[PathBuf], find: &str, replace: &str) -> Plan {
 fn revert(done: &[(PathBuf, PathBuf)]) -> Vec<String> {
     done.iter()
         .rev()
-        .filter_map(|(from, to)| fs::rename(to, from).err().map(|e| format!("{}: {}", to.display(), e)))
+        .filter_map(|(from, to)| {
+            fs::rename(to, from)
+                .err()
+                .map(|e| format!("{}: {}", to.display(), e))
+        })
         .collect()
 }
 
@@ -217,7 +245,10 @@ mod tests {
     fn test_counters_with_padding_and_empty_find() {
         let (_dir, paths) = setup(&["b", "a", "c"]);
         let p = plan(&paths, "", "foto {n:3} ($0) {n}");
-        assert_eq!(new_names(&p), ["foto 001 (b) 1", "foto 002 (a) 2", "foto 003 (c) 3"]);
+        assert_eq!(
+            new_names(&p),
+            ["foto 001 (b) 1", "foto 002 (a) 2", "foto 003 (c) 3"]
+        );
         assert_eq!(expand_counters("${n}-{n:2}", 7), "${n}-07");
     }
 
@@ -239,7 +270,11 @@ mod tests {
         assert_eq!(p.items[1].problem.as_deref(), Some("destino duplicado"));
         // "b" stays and nobody targets it
         assert_eq!(p.items[2].problem, None);
-        for (replace, expected) in [("", "el nombre está vacío"), ("..", "nombre no válido"), ("x/y", "el nombre no puede contener «/»")] {
+        for (replace, expected) in [
+            ("", "el nombre está vacío"),
+            ("..", "nombre no válido"),
+            ("x/y", "el nombre no puede contener «/»"),
+        ] {
             let p = plan(&paths[2..], "", replace);
             assert_eq!(p.items[0].problem.as_deref(), Some(expected));
         }
@@ -266,7 +301,10 @@ mod tests {
         assert_eq!(new_names(&p), ["1", "2", "3"]);
         assert_eq!(p.conflicts(), 0);
         assert_eq!(p.changes(), 2);
-        assert_eq!(apply(&p).unwrap(), [dir.path().join("1"), dir.path().join("3")]);
+        assert_eq!(
+            apply(&p).unwrap(),
+            [dir.path().join("1"), dir.path().join("3")]
+        );
         assert_eq!(content(dir.path(), "1"), "3");
         assert_eq!(content(dir.path(), "2"), "2");
         assert_eq!(content(dir.path(), "3"), "1");
@@ -330,7 +368,11 @@ mod tests {
         fs::set_permissions(&locked, permissions).unwrap();
         if !can_write {
             let error = result.unwrap_err();
-            assert!(error.contains("«b»") && error.contains("no se renombró nada"), "{}", error);
+            assert!(
+                error.contains("«b»") && error.contains("no se renombró nada"),
+                "{}",
+                error
+            );
             assert_eq!(content(&open, "a"), "a");
             assert_eq!(content(&locked, "b"), "b");
             assert_eq!(fs::read_dir(&open).unwrap().count(), 1);

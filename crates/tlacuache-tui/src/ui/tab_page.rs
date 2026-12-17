@@ -4,7 +4,7 @@ use anyhow::Result;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use time::{macros::format_description, OffsetDateTime, UtcOffset};
+use time::{OffsetDateTime, UtcOffset, macros::format_description};
 use tlacuache_tui_core::{
     age::calculate_age,
     complete::{common_prefix, matching_dirs, split_last_component},
@@ -13,23 +13,25 @@ use tlacuache_tui_core::{
     filter::filter_entries,
     fs::format_bytes,
     history::History,
-    preview::{load_preview, PreviewContent},
-    search::{SearchEvent, SearchHandle, SearchMode, SearchOptions, MAX_RESULTS},
+    preview::{PreviewContent, load_preview},
+    search::{MAX_RESULTS, SearchEvent, SearchHandle, SearchMode, SearchOptions},
     sort::sort_entries,
 };
 
 use crate::ui::preview::PreviewPane;
 use crate::ui::theme::{color, fg, pair};
-use crate::ui::views::icons_view::{grid_columns, move_in_grid, scroll_to, CELL_HEIGHT, CELL_WIDTH};
+use crate::ui::views::icons_view::{
+    CELL_HEIGHT, CELL_WIDTH, grid_columns, move_in_grid, scroll_to,
+};
 use crate::ui::views::miller_view::miller_layout;
 use tlacuache_tui_core::theme::Theme;
 
 use ratatui::{
+    Frame,
     layout::{Alignment, Constraint, Position, Rect},
     style::{Modifier, Style},
     text::{Line, Span, Text},
     widgets::{Block, Borders, Cell, Paragraph, Row, Table, TableState, Wrap},
-    Frame,
 };
 
 /// Most entries listed in a Miller side column
@@ -52,9 +54,19 @@ enum ListHits {
     #[default]
     None,
     /// A table whose first `header` rows are not entries
-    Table { area: Rect, header: u16 },
-    Miller { active: Rect, ancestors: Vec<(Rect, PathBuf)>, right: Rect },
-    Icons { area: Rect, cols: usize },
+    Table {
+        area: Rect,
+        header: u16,
+    },
+    Miller {
+        active: Rect,
+        ancestors: Vec<(Rect, PathBuf)>,
+        right: Rect,
+    },
+    Icons {
+        area: Rect,
+        cols: usize,
+    },
 }
 
 /// Local UTC offset, computed once.
@@ -194,13 +206,22 @@ impl TabPage {
 
     /// View actually used: search results always show as a detailed list
     fn view(&self) -> ViewMode {
-        if self.search.is_some() { ViewMode::List } else { self.view_mode }
+        if self.search.is_some() {
+            ViewMode::List
+        } else {
+            self.view_mode
+        }
     }
 
     /// Replace the listing with the results of a search for `query` from
     /// the current folder, run on a background thread
     pub fn start_search(&mut self, query: String, mode: SearchMode) {
-        let options = SearchOptions::new(self.current_path.clone(), query.clone(), mode, self.show_hidden);
+        let options = SearchOptions::new(
+            self.current_path.clone(),
+            query.clone(),
+            mode,
+            self.show_hidden,
+        );
         self.title = format!("Buscar: {}", query);
         self.all_files.clear();
         self.files.clear();
@@ -221,7 +242,9 @@ impl TabPage {
 
     /// Add the results that arrived since the last call
     pub fn poll_search(&mut self) {
-        let Some(search) = self.search.as_mut() else { return };
+        let Some(search) = self.search.as_mut() else {
+            return;
+        };
         let Some(handle) = &search.handle else { return };
         let mut changed = false;
         for event in handle.poll() {
@@ -229,13 +252,19 @@ impl TabPage {
                 SearchEvent::Hits(hits) => {
                     for hit in hits {
                         if let Some((number, text)) = hit.line {
-                            search.lines.insert(hit.entry.path.clone(), format!("línea {}: {}", number, text));
+                            search.lines.insert(
+                                hit.entry.path.clone(),
+                                format!("línea {}: {}", number, text),
+                            );
                         }
                         self.all_files.push(hit.entry);
                     }
                     changed = true;
                 }
-                SearchEvent::Done { truncated, cancelled } => {
+                SearchEvent::Done {
+                    truncated,
+                    cancelled,
+                } => {
                     search.truncated = truncated;
                     search.cancelled = cancelled;
                     search.handle = None;
@@ -280,7 +309,9 @@ impl TabPage {
                 ViewMode::Icons => self.move_in_icons(1, 0),
                 ViewMode::List => {}
             },
-            (KeyCode::PageUp, KeyModifiers::NONE) => self.move_selection(-(self.page_size as isize)),
+            (KeyCode::PageUp, KeyModifiers::NONE) => {
+                self.move_selection(-(self.page_size as isize))
+            }
             (KeyCode::PageDown, KeyModifiers::NONE) => self.move_selection(self.page_size as isize),
             (KeyCode::Home, KeyModifiers::NONE) => self.selected_index = 0,
             (KeyCode::End, KeyModifiers::NONE) => {
@@ -296,7 +327,9 @@ impl TabPage {
     /// app. In search results a file opens its folder with the file selected.
     pub fn open_selected(&mut self) -> Result<()> {
         if self.search.is_some() {
-            let Some(entry) = self.selected_entry() else { return Ok(()) };
+            let Some(entry) = self.selected_entry() else {
+                return Ok(());
+            };
             let path = PathBuf::from(&entry.path);
             if entry.file_type.is_dir() {
                 return self.navigate_to(path);
@@ -339,16 +372,25 @@ impl TabPage {
         let position = Position::new(x, y);
         match &self.hits {
             ListHits::None => None,
-            ListHits::Table { area, header } => {
-                area.contains(position).then(|| self.table_row(*area, *header, y)).flatten().map(ClickTarget::Entry)
-            }
-            ListHits::Miller { active, ancestors, right } => {
+            ListHits::Table { area, header } => area
+                .contains(position)
+                .then(|| self.table_row(*area, *header, y))
+                .flatten()
+                .map(ClickTarget::Entry),
+            ListHits::Miller {
+                active,
+                ancestors,
+                right,
+            } => {
                 if active.contains(position) {
                     self.table_row(*active, 0, y).map(ClickTarget::Entry)
                 } else if right.contains(position) {
                     Some(ClickTarget::OpenSelected)
                 } else {
-                    ancestors.iter().find(|(r, _)| r.contains(position)).map(|(_, dir)| ClickTarget::Folder(dir.clone()))
+                    ancestors
+                        .iter()
+                        .find(|(r, _)| r.contains(position))
+                        .map(|(_, dir)| ClickTarget::Folder(dir.clone()))
                 }
             }
             ListHits::Icons { area, cols } => {
@@ -373,7 +415,13 @@ impl TabPage {
     }
 
     fn move_in_icons(&mut self, dx: isize, dy: isize) {
-        self.selected_index = move_in_grid(self.selected_index, self.files.len(), self.icon_cols, dx, dy);
+        self.selected_index = move_in_grid(
+            self.selected_index,
+            self.files.len(),
+            self.icon_cols,
+            dx,
+            dy,
+        );
     }
 
     /// Put the cursor on entry `index`
@@ -399,20 +447,22 @@ impl TabPage {
 
     /// Mark or unmark the entry under the cursor
     pub fn toggle_mark(&mut self) {
-        if let Some(path) = self.selected_entry().map(|e| e.path.clone()) {
-            if !self.marked.remove(&path) {
-                self.marked.insert(path);
-            }
+        if let Some(path) = self.selected_entry().map(|e| e.path.clone())
+            && !self.marked.remove(&path)
+        {
+            self.marked.insert(path);
         }
     }
 
     /// Mark every visible entry, or clear the marks if all are already marked
     pub fn toggle_mark_all(&mut self) {
-        let all_marked = !self.files.is_empty() && self.files.iter().all(|e| self.marked.contains(&e.path));
+        let all_marked =
+            !self.files.is_empty() && self.files.iter().all(|e| self.marked.contains(&e.path));
         if all_marked {
             self.marked.clear();
         } else {
-            self.marked.extend(self.files.iter().map(|e| e.path.clone()));
+            self.marked
+                .extend(self.files.iter().map(|e| e.path.clone()));
         }
     }
 
@@ -436,7 +486,10 @@ impl TabPage {
     /// or the one under the cursor
     pub fn operation_targets(&self) -> Vec<PathBuf> {
         if self.marked.is_empty() {
-            return self.selected_entry().map(|e| vec![PathBuf::from(&e.path)]).unwrap_or_default();
+            return self
+                .selected_entry()
+                .map(|e| vec![PathBuf::from(&e.path)])
+                .unwrap_or_default();
         }
         self.all_files
             .iter()
@@ -459,7 +512,10 @@ impl TabPage {
     ///
     /// Returns an error (and keeps editing) when Enter is pressed on a path
     /// that is not a directory.
-    pub fn handle_path_bar_key(&mut self, key: crossterm::event::KeyEvent) -> Result<PathBarResult> {
+    pub fn handle_path_bar_key(
+        &mut self,
+        key: crossterm::event::KeyEvent,
+    ) -> Result<PathBarResult> {
         use crossterm::event::{KeyCode, KeyModifiers};
         // Any key other than Tab/Shift+Tab ends the cycling
         let completion = self.path_completion.take();
@@ -543,7 +599,11 @@ impl TabPage {
                 if common.chars().count() >= prefix.chars().count() {
                     self.path_input = Some(format!("{}{}", base, common));
                 }
-                self.path_completion = Some(PathCompletion { base: base.to_string(), matches, selected: None });
+                self.path_completion = Some(PathCompletion {
+                    base: base.to_string(),
+                    matches,
+                    selected: None,
+                });
             }
         }
     }
@@ -554,7 +614,9 @@ impl TabPage {
         let path = if input == "~" {
             dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"))
         } else if let Some(rest) = input.strip_prefix("~/") {
-            dirs::home_dir().unwrap_or_else(|| PathBuf::from("/")).join(rest)
+            dirs::home_dir()
+                .unwrap_or_else(|| PathBuf::from("/"))
+                .join(rest)
         } else {
             PathBuf::from(input)
         };
@@ -571,7 +633,8 @@ impl TabPage {
             anyhow::bail!("No es una carpeta: {}", path.display());
         }
         let path = path.canonicalize().unwrap_or(path);
-        self.history.update_selected_index(Some(self.selected_index));
+        self.history
+            .update_selected_index(Some(self.selected_index));
         self.history.push(path.clone(), None);
         self.set_path(path);
         self.selected_index = 0;
@@ -592,7 +655,10 @@ impl TabPage {
 
     /// Go up one directory, keeping the folder we came from selected
     pub fn go_up(&mut self) -> Result<()> {
-        let child = self.current_path.file_name().map(|n| n.to_string_lossy().to_string());
+        let child = self
+            .current_path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string());
         if let Some(parent) = self.current_path.parent().map(Path::to_path_buf) {
             self.navigate_to(parent)?;
             if let Some(child) = child {
@@ -604,7 +670,8 @@ impl TabPage {
 
     /// Go back in history
     pub fn go_back(&mut self) -> Result<()> {
-        self.history.update_selected_index(Some(self.selected_index));
+        self.history
+            .update_selected_index(Some(self.selected_index));
         if let Some(path) = self.history.go_back().cloned() {
             self.restore_from_history(path);
         }
@@ -613,7 +680,8 @@ impl TabPage {
 
     /// Go forward in history
     pub fn go_forward(&mut self) -> Result<()> {
-        self.history.update_selected_index(Some(self.selected_index));
+        self.history
+            .update_selected_index(Some(self.selected_index));
         if let Some(path) = self.history.go_forward().cloned() {
             self.restore_from_history(path);
         }
@@ -622,7 +690,11 @@ impl TabPage {
 
     fn restore_from_history(&mut self, path: PathBuf) {
         self.set_path(path);
-        let index = self.history.current_entry().and_then(|e| e.selected_index).unwrap_or(0);
+        let index = self
+            .history
+            .current_entry()
+            .and_then(|e| e.selected_index)
+            .unwrap_or(0);
         self.selected_index = index.min(self.files.len().saturating_sub(1));
     }
 
@@ -652,9 +724,11 @@ impl TabPage {
         if self.search.is_some() {
             // Search results are not re-run: only entries that disappeared
             // (deleted, moved, renamed) are dropped
-            self.all_files.retain(|e| Path::new(&e.path).symlink_metadata().is_ok());
+            self.all_files
+                .retain(|e| Path::new(&e.path).symlink_metadata().is_ok());
             let all_files = &self.all_files;
-            self.marked.retain(|path| all_files.iter().any(|e| &e.path == path));
+            self.marked
+                .retain(|path| all_files.iter().any(|e| &e.path == path));
             self.apply_filter();
             return Ok(());
         }
@@ -685,7 +759,8 @@ impl TabPage {
         }
 
         sort_entries(&mut entries, true);
-        self.marked.retain(|path| entries.iter().any(|e| &e.path == path));
+        self.marked
+            .retain(|path| entries.iter().any(|e| &e.path == path));
         self.all_files = entries;
         self.apply_filter();
         Ok(())
@@ -729,14 +804,14 @@ impl TabPage {
 
     /// Path for display, with `$HOME` shortened to `~`
     pub fn display_path(&self) -> String {
-        if let Some(home) = dirs::home_dir() {
-            if let Ok(rest) = self.current_path.strip_prefix(&home) {
-                return if rest.as_os_str().is_empty() {
-                    "~".to_string()
-                } else {
-                    format!("~/{}", rest.display())
-                };
-            }
+        if let Some(home) = dirs::home_dir()
+            && let Ok(rest) = self.current_path.strip_prefix(&home)
+        {
+            return if rest.as_os_str().is_empty() {
+                "~".to_string()
+            } else {
+                format!("~/{}", rest.display())
+            };
         }
         self.current_path.display().to_string()
     }
@@ -749,7 +824,14 @@ impl TabPage {
 
     /// Render the file list in the tab's view mode (no border; the panel
     /// draws it); `cut` entries are dimmed
-    pub fn render_file_list(&mut self, frame: &mut Frame, area: Rect, focused: bool, cut: &HashSet<String>, theme: &Theme) {
+    pub fn render_file_list(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        focused: bool,
+        cut: &HashSet<String>,
+        theme: &Theme,
+    ) {
         match self.view() {
             ViewMode::List => self.render_table(frame, area, focused, cut, theme, true),
             ViewMode::Columns => self.render_miller(frame, area, focused, cut, theme),
@@ -771,23 +853,45 @@ impl TabPage {
                 };
                 (msg, fg(theme.foreground_inactive))
             } else if let Some(err) = &self.load_error {
-                (format!("No se pudo leer la carpeta: {}", err), fg(theme.colors.error))
+                (
+                    format!("No se pudo leer la carpeta: {}", err),
+                    fg(theme.colors.error),
+                )
             } else if !self.filter_query.is_empty() {
-                (format!("Sin coincidencias para «{}»", self.filter_query), fg(theme.foreground_inactive))
+                (
+                    format!("Sin coincidencias para «{}»", self.filter_query),
+                    fg(theme.foreground_inactive),
+                )
             } else {
                 ("(carpeta vacía)".to_string(), fg(theme.foreground_inactive))
             };
-            frame.render_widget(Paragraph::new(msg).style(style).alignment(Alignment::Center), area);
+            frame.render_widget(
+                Paragraph::new(msg)
+                    .style(style)
+                    .alignment(Alignment::Center),
+                area,
+            );
         }
         true
     }
 
     /// The detailed table (`details`) or a names-only table without header
     /// (the active Miller column)
-    fn render_table(&mut self, frame: &mut Frame, area: Rect, focused: bool, cut: &HashSet<String>, theme: &Theme, details: bool) {
+    fn render_table(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        focused: bool,
+        cut: &HashSet<String>,
+        theme: &Theme,
+        details: bool,
+    ) {
         let header_rows = u16::from(details);
         self.page_size = area.height.saturating_sub(header_rows + 1).max(1) as usize;
-        self.hits = ListHits::Table { area, header: header_rows };
+        self.hits = ListHits::Table {
+            area,
+            header: header_rows,
+        };
         if self.render_empty(frame, area, theme) {
             return;
         }
@@ -809,15 +913,25 @@ impl TabPage {
                     Span::styled(entry.name.clone(), name_style),
                 ]);
                 if let Some(line) = self.search.as_ref().and_then(|s| s.lines.get(&entry.path)) {
-                    name.push_span(Span::styled(format!("  {}", line), fg(theme.foreground_inactive)));
+                    name.push_span(Span::styled(
+                        format!("  {}", line),
+                        fg(theme.foreground_inactive),
+                    ));
                 }
                 if !details {
                     return Row::new(vec![Cell::from(name)]);
                 }
-                let size = if is_dir { String::new() } else { format_bytes(entry.size) };
+                let size = if is_dir {
+                    String::new()
+                } else {
+                    format_bytes(entry.size)
+                };
                 let age = calculate_age(entry, now);
 
-                let mut cells = vec![Cell::from(name), Cell::from(Line::from(size).alignment(Alignment::Right))];
+                let mut cells = vec![
+                    Cell::from(name),
+                    Cell::from(Line::from(size).alignment(Alignment::Right)),
+                ];
                 if show_date {
                     let modified = entry
                         .modified
@@ -826,20 +940,27 @@ impl TabPage {
                         .unwrap_or_default();
                     cells.push(Cell::from(modified));
                 }
-                cells.push(Cell::from(Line::styled(age.display(), fg(theme.age_color(age))).alignment(Alignment::Right)));
+                cells.push(Cell::from(
+                    Line::styled(age.display(), fg(theme.age_color(age)))
+                        .alignment(Alignment::Right),
+                ));
                 Row::new(cells)
             })
             .collect();
 
         if !details {
-            let table = Table::new(rows, [Constraint::Fill(1)]).highlight_style(highlight_style(focused, theme));
+            let table = Table::new(rows, [Constraint::Fill(1)])
+                .highlight_style(highlight_style(focused, theme));
             self.table_state.select(Some(self.selected_index));
             frame.render_stateful_widget(table, area, &mut self.table_state);
             return;
         }
 
         let header_style = fg(theme.foreground_inactive).add_modifier(Modifier::BOLD);
-        let mut header = vec![Cell::from("Nombre"), Cell::from(Line::from("Tamaño").alignment(Alignment::Right))];
+        let mut header = vec![
+            Cell::from("Nombre"),
+            Cell::from(Line::from("Tamaño").alignment(Alignment::Right)),
+        ];
         let mut widths = vec![Constraint::Fill(1), Constraint::Length(10)];
         if show_date {
             header.push(Cell::from("Modificado"));
@@ -858,13 +979,27 @@ impl TabPage {
     }
 
     /// Columns view: ancestors | current folder | folder under the cursor
-    fn render_miller(&mut self, frame: &mut Frame, area: Rect, focused: bool, cut: &HashSet<String>, theme: &Theme) {
+    fn render_miller(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        focused: bool,
+        cut: &HashSet<String>,
+        theme: &Theme,
+    ) {
         let depth = self.current_path.ancestors().count().saturating_sub(1);
         let layout = miller_layout(area.width, depth);
-        let separator = Block::default().borders(Borders::RIGHT).border_style(fg(theme.border_normal()));
+        let separator = Block::default()
+            .borders(Borders::RIGHT)
+            .border_style(fg(theme.border_normal()));
 
-        let ancestors: Vec<PathBuf> =
-            self.current_path.ancestors().skip(1).take(layout.ancestors).map(Path::to_path_buf).collect();
+        let ancestors: Vec<PathBuf> = self
+            .current_path
+            .ancestors()
+            .skip(1)
+            .take(layout.ancestors)
+            .map(Path::to_path_buf)
+            .collect();
         let mut x = area.x;
         let mut ancestor_hits = Vec::new();
         for dir in ancestors.into_iter().rev() {
@@ -890,32 +1025,53 @@ impl TabPage {
 
         let right = Rect::new(x + layout.active, area.y, layout.right, area.height);
         if layout.right > 0 {
-            let folder = self.selected_entry().filter(|e| e.file_type.is_dir()).map(|e| PathBuf::from(&e.path));
+            let folder = self
+                .selected_entry()
+                .filter(|e| e.file_type.is_dir())
+                .map(|e| PathBuf::from(&e.path));
             if let Some(folder) = folder {
                 self.render_dir_column(frame, right, &folder, None, theme);
             }
         }
-        self.hits = ListHits::Miller { active, ancestors: ancestor_hits, right };
+        self.hits = ListHits::Miller {
+            active,
+            ancestors: ancestor_hits,
+            right,
+        };
     }
 
     /// One side column of the Miller view: the entries of `dir`, with
     /// `highlight` (the child on the current path) shown as selected
-    fn render_dir_column(&mut self, frame: &mut Frame, area: Rect, dir: &Path, highlight: Option<&str>, theme: &Theme) {
+    fn render_dir_column(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        dir: &Path,
+        highlight: Option<&str>,
+        theme: &Theme,
+    ) {
         let show_hidden = self.show_hidden;
-        let listing = self.dir_cache.entry(dir.to_path_buf()).or_insert_with(|| {
-            match load_preview(dir, 0, MILLER_COLUMN_ENTRIES, show_hidden) {
-                PreviewContent::Directory { sample, .. } => sample,
-                _ => Vec::new(),
-            }
-        });
+        let listing =
+            self.dir_cache.entry(dir.to_path_buf()).or_insert_with(|| {
+                match load_preview(dir, 0, MILLER_COLUMN_ENTRIES, show_hidden) {
+                    PreviewContent::Directory { sample, .. } => sample,
+                    _ => Vec::new(),
+                }
+            });
         if listing.is_empty() {
-            frame.render_widget(Paragraph::new("(vacía)").style(fg(theme.foreground_inactive)), area);
+            frame.render_widget(
+                Paragraph::new("(vacía)").style(fg(theme.foreground_inactive)),
+                area,
+            );
             return;
         }
         let height = area.height as usize;
         let selected = highlight.and_then(|name| listing.iter().position(|(n, _)| n == name));
         let first = selected
-            .map(|i| i.saturating_sub(height / 2).min(listing.len().saturating_sub(height)))
+            .map(|i| {
+                i.saturating_sub(height / 2)
+                    .min(listing.len().saturating_sub(height))
+            })
             .unwrap_or(0);
         let width = area.width as usize;
         let lines: Vec<Line> = listing
@@ -924,8 +1080,17 @@ impl TabPage {
             .skip(first)
             .take(height)
             .map(|(i, (name, is_dir))| {
-                let glyph = if *is_dir { FileType::Directory.icon() } else { FileType::File.icon() };
-                let text = format!("{} {:<width$}", glyph, name, width = width.saturating_sub(2));
+                let glyph = if *is_dir {
+                    FileType::Directory.icon()
+                } else {
+                    FileType::File.icon()
+                };
+                let text = format!(
+                    "{} {:<width$}",
+                    glyph,
+                    name,
+                    width = width.saturating_sub(2)
+                );
                 let style = if Some(i) == selected {
                     pair(theme.selection)
                 } else if *is_dir {
@@ -940,7 +1105,14 @@ impl TabPage {
     }
 
     /// Icons view: a grid of cells with the glyph and up to two lines of name
-    fn render_icons(&mut self, frame: &mut Frame, area: Rect, focused: bool, cut: &HashSet<String>, theme: &Theme) {
+    fn render_icons(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        focused: bool,
+        cut: &HashSet<String>,
+        theme: &Theme,
+    ) {
         let cols = grid_columns(area.width);
         let rows = (area.height / CELL_HEIGHT).max(1) as usize;
         self.icon_cols = cols;
@@ -956,7 +1128,12 @@ impl TabPage {
             let slot = index - first;
             let x = area.x + (slot % cols) as u16 * CELL_WIDTH;
             let y = area.y + (slot / cols) as u16 * CELL_HEIGHT;
-            let cell = Rect::new(x, y, CELL_WIDTH.min(area.right() - x), CELL_HEIGHT.min(area.bottom() - y));
+            let cell = Rect::new(
+                x,
+                y,
+                CELL_WIDTH.min(area.right() - x),
+                CELL_HEIGHT.min(area.bottom() - y),
+            );
             let marked = self.marked.contains(&entry.path);
             let style = if index == self.selected_index {
                 highlight_style(focused, theme)
@@ -967,10 +1144,23 @@ impl TabPage {
             let inner = Rect::new(cell.x, cell.y, cell.width.saturating_sub(1), cell.height);
             frame.render_widget(Block::default().style(style), inner);
             let glyph_line = Rect::new(inner.x, inner.y, inner.width, 1.min(inner.height));
-            frame.render_widget(Paragraph::new(entry_glyph(entry, marked)).alignment(Alignment::Center).style(style), glyph_line);
-            let name_area = Rect::new(inner.x, inner.y + 1, inner.width, inner.height.saturating_sub(1));
             frame.render_widget(
-                Paragraph::new(entry.name.as_str()).wrap(Wrap { trim: true }).alignment(Alignment::Center).style(style),
+                Paragraph::new(entry_glyph(entry, marked))
+                    .alignment(Alignment::Center)
+                    .style(style),
+                glyph_line,
+            );
+            let name_area = Rect::new(
+                inner.x,
+                inner.y + 1,
+                inner.width,
+                inner.height.saturating_sub(1),
+            );
+            frame.render_widget(
+                Paragraph::new(entry.name.as_str())
+                    .wrap(Wrap { trim: true })
+                    .alignment(Alignment::Center)
+                    .style(style),
                 name_area,
             );
         }
@@ -1000,7 +1190,10 @@ impl TabPage {
                 }
                 spans
             }
-            None => vec![Span::styled(format!(" {}", count_label(self.all_files.len())), dim)],
+            None => vec![Span::styled(
+                format!(" {}", count_label(self.all_files.len())),
+                dim,
+            )],
         };
         if !self.filter_query.is_empty() {
             spans.push(Span::styled(" · filtro ", dim));
@@ -1008,25 +1201,53 @@ impl TabPage {
                 format!("«{}»", self.filter_query),
                 fg(theme.colors.warning),
             ));
-            spans.push(Span::styled(format!(" {} de {}", self.files.len(), self.all_files.len()), dim));
+            spans.push(Span::styled(
+                format!(" {} de {}", self.files.len(), self.all_files.len()),
+                dim,
+            ));
         }
         if !self.marked.is_empty() {
-            let bytes: u64 = self.all_files.iter().filter(|e| self.marked.contains(&e.path)).map(|e| e.size).sum();
+            let bytes: u64 = self
+                .all_files
+                .iter()
+                .filter(|e| self.marked.contains(&e.path))
+                .map(|e| e.size)
+                .sum();
             spans.push(Span::styled(
-                format!(" · {} marcados ({})", self.marked.len(), format_bytes(bytes)),
+                format!(
+                    " · {} marcados ({})",
+                    self.marked.len(),
+                    format_bytes(bytes)
+                ),
                 fg(theme.files.marked),
             ));
         }
         if self.show_hidden {
             spans.push(Span::styled(" · ocultos visibles", dim));
         }
-        frame.render_widget(Paragraph::new(Line::from(spans)).style(pair(theme.status_bar)), area);
+        frame.render_widget(
+            Paragraph::new(Line::from(spans)).style(pair(theme.status_bar)),
+            area,
+        );
     }
 
     /// Render the preview of the selected entry (inside the block drawn by the panel)
-    pub fn render_preview(&mut self, frame: &mut Frame, area: Rect, max_text_bytes: usize, theme: &Theme) {
+    pub fn render_preview(
+        &mut self,
+        frame: &mut Frame,
+        area: Rect,
+        max_text_bytes: usize,
+        theme: &Theme,
+    ) {
         let path = self.selected_entry().map(|e| PathBuf::from(&e.path));
-        self.preview.render(frame, area, path.as_deref(), self.show_hidden, max_text_bytes, theme);
+        self.preview.render(
+            frame,
+            area,
+            path.as_deref(),
+            self.show_hidden,
+            max_text_bytes,
+            theme,
+        );
     }
 
     /// Render the details of the selected entry (inside the block drawn by the panel)
@@ -1034,7 +1255,8 @@ impl TabPage {
         let label = fg(theme.foreground_inactive);
         let lines: Vec<Line> = match self.selected_entry() {
             Some(entry) => {
-                let time_format = format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
+                let time_format =
+                    format_description!("[year]-[month]-[day] [hour]:[minute]:[second]");
                 let modified = entry
                     .modified
                     .to_offset(local_offset())
@@ -1047,16 +1269,26 @@ impl TabPage {
                     _ => "Especial",
                 };
                 let mut lines = vec![
-                    Line::from(vec![Span::styled("Nombre      ", label), Span::raw(entry.name.clone())]),
+                    Line::from(vec![
+                        Span::styled("Nombre      ", label),
+                        Span::raw(entry.name.clone()),
+                    ]),
                     Line::from(vec![Span::styled("Tipo        ", label), Span::raw(kind)]),
                 ];
                 if !entry.file_type.is_dir() {
                     lines.push(Line::from(vec![
                         Span::styled("Tamaño      ", label),
-                        Span::raw(format!("{} ({} bytes)", format_bytes(entry.size), entry.size)),
+                        Span::raw(format!(
+                            "{} ({} bytes)",
+                            format_bytes(entry.size),
+                            entry.size
+                        )),
                     ]));
                 }
-                lines.push(Line::from(vec![Span::styled("Modificado  ", label), Span::raw(modified)]));
+                lines.push(Line::from(vec![
+                    Span::styled("Modificado  ", label),
+                    Span::raw(modified),
+                ]));
                 lines
             }
             None => vec![Line::from(Span::styled("Nada seleccionado", label))],
@@ -1082,7 +1314,11 @@ fn entry_style(entry: &FileEntry, marked: bool, cut: bool, theme: &Theme) -> Sty
 
 /// Glyph before an entry's name (a dot when marked)
 fn entry_glyph(entry: &FileEntry, marked: bool) -> &'static str {
-    if marked { "●" } else { entry.file_type.icon() }
+    if marked {
+        "●"
+    } else {
+        entry.file_type.icon()
+    }
 }
 
 /// Style of the entry under the cursor
@@ -1105,7 +1341,11 @@ pub fn count_label(n: usize) -> String {
 
 /// "1 resultado" / "N resultados"
 fn results_label(n: usize) -> String {
-    if n == 1 { "1 resultado".to_string() } else { format!("{} resultados", n) }
+    if n == 1 {
+        "1 resultado".to_string()
+    } else {
+        format!("{} resultados", n)
+    }
 }
 
 /// Tab title for a path (its last component, or "/")
@@ -1195,7 +1435,10 @@ mod tests {
         for c in "Alfa".chars() {
             tab.handle_path_bar_key(key(KeyCode::Char(c))).unwrap();
         }
-        assert_eq!(tab.handle_path_bar_key(key(KeyCode::Enter)).unwrap(), PathBarResult::Close);
+        assert_eq!(
+            tab.handle_path_bar_key(key(KeyCode::Enter)).unwrap(),
+            PathBarResult::Close
+        );
         assert_eq!(tab.current_path, root.join("Alfa"));
 
         tab.path_input = Some("/no/existe".to_string());
@@ -1212,14 +1455,27 @@ mod tests {
 
     fn press(tab: &mut TabPage, code: crossterm::event::KeyCode) -> String {
         use crossterm::event::{KeyEvent, KeyModifiers};
-        let mods = if code == crossterm::event::KeyCode::BackTab { KeyModifiers::SHIFT } else { KeyModifiers::NONE };
+        let mods = if code == crossterm::event::KeyCode::BackTab {
+            KeyModifiers::SHIFT
+        } else {
+            KeyModifiers::NONE
+        };
         tab.handle_path_bar_key(KeyEvent::new(code, mods)).unwrap();
         tab.path_input.clone().unwrap()
     }
 
     fn completion_tree() -> (tempfile::TempDir, TabPage) {
         let dir = tempfile::tempdir().unwrap();
-        for d in ["proyecto", "pruebas10", "pruebas2", "Música", "música vieja", ".config", "Año 2023", "Año 2024"] {
+        for d in [
+            "proyecto",
+            "pruebas10",
+            "pruebas2",
+            "Música",
+            "música vieja",
+            ".config",
+            "Año 2023",
+            "Año 2024",
+        ] {
             fs::create_dir(dir.path().join(d)).unwrap();
         }
         fs::write(dir.path().join("proyecto.txt"), "x").unwrap();
@@ -1232,9 +1488,15 @@ mod tests {
         let (dir, mut tab) = completion_tree();
         let root = format!("{}/", dir.path().display());
         // Files are not offered
-        assert_eq!(tab_complete(&mut tab, &format!("{root}proy")), format!("{root}proyecto/"));
+        assert_eq!(
+            tab_complete(&mut tab, &format!("{root}proy")),
+            format!("{root}proyecto/")
+        );
         assert!(tab.path_completion.is_none());
-        assert_eq!(tab_complete(&mut tab, &format!("{root}zz")), format!("{root}zz"));
+        assert_eq!(
+            tab_complete(&mut tab, &format!("{root}zz")),
+            format!("{root}zz")
+        );
         assert!(tab.path_completion.is_none());
         // Relative to the current folder
         assert_eq!(tab_complete(&mut tab, "pro"), "proyecto/");
@@ -1245,9 +1507,15 @@ mod tests {
         let (_dir, mut tab) = completion_tree();
         assert_eq!(tab_complete(&mut tab, "pru"), "pruebas");
         assert_eq!(press(&mut tab, crossterm::event::KeyCode::Tab), "pruebas2/");
-        assert_eq!(press(&mut tab, crossterm::event::KeyCode::Tab), "pruebas10/");
+        assert_eq!(
+            press(&mut tab, crossterm::event::KeyCode::Tab),
+            "pruebas10/"
+        );
         assert_eq!(press(&mut tab, crossterm::event::KeyCode::Tab), "pruebas2/");
-        assert_eq!(press(&mut tab, crossterm::event::KeyCode::BackTab), "pruebas10/");
+        assert_eq!(
+            press(&mut tab, crossterm::event::KeyCode::BackTab),
+            "pruebas10/"
+        );
         assert_eq!(tab.path_completion.as_ref().unwrap().selected, Some(1));
         // Any other key ends the cycling
         press(&mut tab, crossterm::event::KeyCode::Char('x'));
@@ -1255,7 +1523,10 @@ mod tests {
 
         // Spaces and accents
         assert_eq!(tab_complete(&mut tab, "Añ"), "Año 202");
-        assert_eq!(press(&mut tab, crossterm::event::KeyCode::BackTab), "Año 2024/");
+        assert_eq!(
+            press(&mut tab, crossterm::event::KeyCode::BackTab),
+            "Año 2024/"
+        );
     }
 
     #[test]
@@ -1265,7 +1536,10 @@ mod tests {
         assert_eq!(tab_complete(&mut tab, "mú"), "música vieja/");
         // Otherwise case-insensitive; the typed text is kept if the common prefix is shorter
         assert_eq!(tab_complete(&mut tab, "MÚ"), "MÚ");
-        assert_eq!(tab.path_completion.as_ref().unwrap().matches, ["Música", "música vieja"]);
+        assert_eq!(
+            tab.path_completion.as_ref().unwrap().matches,
+            ["Música", "música vieja"]
+        );
         assert_eq!(tab_complete(&mut tab, "MÚSICA "), "música vieja/");
 
         assert_eq!(tab_complete(&mut tab, "con"), "con");
@@ -1302,9 +1576,13 @@ mod tests {
         assert_eq!(tab.operation_targets(), [dir.path().join("Alfa")]);
 
         tab.mark_and_move(1);
-        tab.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE)).unwrap();
+        tab.handle_key(KeyEvent::new(KeyCode::Down, KeyModifiers::NONE))
+            .unwrap();
         tab.mark_and_move(1);
-        assert_eq!(tab.operation_targets(), [dir.path().join("Alfa"), dir.path().join("b2.txt")]);
+        assert_eq!(
+            tab.operation_targets(),
+            [dir.path().join("Alfa"), dir.path().join("b2.txt")]
+        );
 
         tab.toggle_mark_all();
         assert_eq!(tab.marked.len(), 4);
@@ -1314,7 +1592,8 @@ mod tests {
         // Marks of entries that disappear are dropped on reload
         tab.toggle_mark();
         std::fs::remove_file(dir.path().join("b10.txt")).unwrap();
-        tab.marked.insert(dir.path().join("b10.txt").to_string_lossy().to_string());
+        tab.marked
+            .insert(dir.path().join("b10.txt").to_string_lossy().to_string());
         tab.refresh(false).unwrap();
         assert!(!tab.marked.iter().any(|p| p.ends_with("b10.txt")));
     }
@@ -1323,7 +1602,10 @@ mod tests {
     fn finish_search(tab: &mut TabPage) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while tab.search.as_ref().is_some_and(|s| s.handle.is_some()) {
-            assert!(std::time::Instant::now() < deadline, "search did not finish");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "search did not finish"
+            );
             tab.poll_search();
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
@@ -1340,14 +1622,20 @@ mod tests {
         tab.start_search("B".into(), SearchMode::Name);
         assert_eq!(tab.title, "Buscar: B");
         finish_search(&mut tab);
-        assert_eq!(names(&tab), ["b10.txt", "b2.txt", "zeta/b-dentro", "zeta/b-nota.md"]);
+        assert_eq!(
+            names(&tab),
+            ["b10.txt", "b2.txt", "zeta/b-dentro", "zeta/b-nota.md"]
+        );
         assert_eq!(tab.current_path, root);
 
         // Marks give absolute paths from several folders
         tab.toggle_mark();
         tab.select_index(3);
         tab.toggle_mark();
-        assert_eq!(tab.operation_targets(), [root.join("b10.txt"), root.join("zeta/b-nota.md")]);
+        assert_eq!(
+            tab.operation_targets(),
+            [root.join("b10.txt"), root.join("zeta/b-nota.md")]
+        );
 
         // Entries that disappear are dropped on refresh; the search is not re-run
         fs::remove_file(root.join("b2.txt")).unwrap();
@@ -1357,10 +1645,12 @@ mod tests {
 
         // Left does not leave the results; Enter on a file opens its folder with it selected
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-        tab.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE)).unwrap();
+        tab.handle_key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE))
+            .unwrap();
         assert!(tab.search.is_some());
         tab.select_index(2);
-        tab.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE)).unwrap();
+        tab.handle_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
+            .unwrap();
         assert!(tab.search.is_none());
         assert_eq!(tab.current_path, root.join("zeta"));
         assert_eq!(tab.selected_entry().unwrap().name, "b-nota.md");
@@ -1377,28 +1667,55 @@ mod tests {
     #[test]
     fn test_content_search_status_and_cancel() {
         let dir = temp_tree();
-        fs::write(dir.path().join("Alfa/carta.txt"), "Querida Ana:\nTe escribo\n").unwrap();
+        fs::write(
+            dir.path().join("Alfa/carta.txt"),
+            "Querida Ana:\nTe escribo\n",
+        )
+        .unwrap();
         let mut tab = TabPage::new(dir.path().to_path_buf());
         tab.start_search("ESCRIBO".into(), SearchMode::Content);
         finish_search(&mut tab);
         assert_eq!(names(&tab), ["Alfa/carta.txt"]);
-        let path = dir.path().join("Alfa/carta.txt").to_string_lossy().to_string();
-        assert_eq!(tab.search.as_ref().unwrap().lines[&path], "línea 2: Te escribo");
+        let path = dir
+            .path()
+            .join("Alfa/carta.txt")
+            .to_string_lossy()
+            .to_string();
+        assert_eq!(
+            tab.search.as_ref().unwrap().lines[&path],
+            "línea 2: Te escribo"
+        );
 
-        let mut terminal = ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 3)).unwrap();
+        let mut terminal =
+            ratatui::Terminal::new(ratatui::backend::TestBackend::new(80, 3)).unwrap();
         let theme = Theme::default();
         let mut draw = |tab: &mut TabPage| {
             terminal
                 .draw(|frame| {
                     let area = frame.area();
-                    tab.render_file_list(frame, Rect::new(0, 0, 80, 2), true, &HashSet::new(), &theme);
+                    tab.render_file_list(
+                        frame,
+                        Rect::new(0, 0, 80, 2),
+                        true,
+                        &HashSet::new(),
+                        &theme,
+                    );
                     tab.render_status(frame, Rect::new(0, 2, area.width, 1), &theme);
                 })
                 .unwrap();
-            terminal.backend().buffer().content.iter().map(|c| c.symbol()).collect::<String>()
+            terminal
+                .backend()
+                .buffer()
+                .content
+                .iter()
+                .map(|c| c.symbol())
+                .collect::<String>()
         };
         let text = draw(&mut tab);
-        assert!(text.contains("Alfa/carta.txt  línea 2: Te escribo"), "{text}");
+        assert!(
+            text.contains("Alfa/carta.txt  línea 2: Te escribo"),
+            "{text}"
+        );
         assert!(text.contains(" 1 resultado"));
 
         // Cancelling: nothing running afterwards, and the status says so
@@ -1419,11 +1736,14 @@ mod tests {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let dir = temp_tree();
         let mut tab = TabPage::new(dir.path().to_path_buf());
-        tab.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE)).unwrap();
+        tab.handle_key(KeyEvent::new(KeyCode::PageDown, KeyModifiers::NONE))
+            .unwrap();
         assert_eq!(tab.selected_index, 3);
-        tab.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE)).unwrap();
+        tab.handle_key(KeyEvent::new(KeyCode::Home, KeyModifiers::NONE))
+            .unwrap();
         assert_eq!(tab.selected_index, 0);
-        tab.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE)).unwrap();
+        tab.handle_key(KeyEvent::new(KeyCode::Up, KeyModifiers::NONE))
+            .unwrap();
         assert_eq!(tab.selected_index, 0);
     }
 

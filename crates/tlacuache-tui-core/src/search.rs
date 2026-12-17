@@ -8,7 +8,7 @@ use std::fs::File;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc};
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use walkdir::WalkDir;
@@ -51,7 +51,14 @@ pub struct SearchOptions {
 impl SearchOptions {
     /// Options with the default limits
     pub fn new(root: PathBuf, query: String, mode: SearchMode, show_hidden: bool) -> Self {
-        Self { root, query, mode, show_hidden, max_results: MAX_RESULTS, max_file_bytes: MAX_CONTENT_BYTES }
+        Self {
+            root,
+            query,
+            mode,
+            show_hidden,
+            max_results: MAX_RESULTS,
+            max_file_bytes: MAX_CONTENT_BYTES,
+        }
     }
 }
 
@@ -69,12 +76,19 @@ pub struct SearchHit {
 pub enum SearchEvent {
     Hits(Vec<SearchHit>),
     /// The walk ended; `truncated` if it stopped at the result limit
-    Done { truncated: bool, cancelled: bool },
+    Done {
+        truncated: bool,
+        cancelled: bool,
+    },
 }
 
 /// Walk `options.root`, passing the matches to `emit` in batches, until done
 /// or `cancel` is set. Returns true if it stopped at the result limit.
-pub fn run_search(options: &SearchOptions, cancel: &AtomicBool, mut emit: impl FnMut(Vec<SearchHit>)) -> bool {
+pub fn run_search(
+    options: &SearchOptions,
+    cancel: &AtomicBool,
+    mut emit: impl FnMut(Vec<SearchHit>),
+) -> bool {
     let query = normalize_string(&options.query);
     let show_hidden = options.show_hidden;
     // The root itself is below min_depth, so the hidden filter never skips it
@@ -96,7 +110,9 @@ pub fn run_search(options: &SearchOptions, cancel: &AtomicBool, mut emit: impl F
             break;
         }
         let line = match options.mode {
-            SearchMode::Name => normalize_string(&entry.file_name().to_string_lossy()).contains(&query).then_some(None),
+            SearchMode::Name => normalize_string(&entry.file_name().to_string_lossy())
+                .contains(&query)
+                .then_some(None),
             SearchMode::Content if entry.file_type().is_file() => {
                 first_matching_line(entry.path(), &query, options.max_file_bytes).map(Some)
             }
@@ -109,11 +125,20 @@ pub fn run_search(options: &SearchOptions, cancel: &AtomicBool, mut emit: impl F
             }
             if let Ok(metadata) = entry.metadata() {
                 found += 1;
-                let name = entry.path().strip_prefix(&options.root).unwrap_or(entry.path()).to_string_lossy().to_string();
-                batch.push(SearchHit { entry: FileEntry::from_metadata(name, entry.path(), &metadata), line });
+                let name = entry
+                    .path()
+                    .strip_prefix(&options.root)
+                    .unwrap_or(entry.path())
+                    .to_string_lossy()
+                    .to_string();
+                batch.push(SearchHit {
+                    entry: FileEntry::from_metadata(name, entry.path(), &metadata),
+                    line,
+                });
             }
         }
-        if !batch.is_empty() && (batch.len() >= BATCH_SIZE || last_sent.elapsed() >= BATCH_INTERVAL) {
+        if !batch.is_empty() && (batch.len() >= BATCH_SIZE || last_sent.elapsed() >= BATCH_INTERVAL)
+        {
             emit(std::mem::take(&mut batch));
             last_sent = Instant::now();
         }
@@ -140,7 +165,16 @@ fn first_matching_line(path: &Path, query: &str, max_bytes: u64) -> Option<(usiz
         .lines()
         .enumerate()
         .find(|(_, line)| normalize_string(line).contains(query))
-        .map(|(i, line)| (i + 1, sanitize_line(line).trim().chars().take(MAX_LINE_CHARS).collect()))
+        .map(|(i, line)| {
+            (
+                i + 1,
+                sanitize_line(line)
+                    .trim()
+                    .chars()
+                    .take(MAX_LINE_CHARS)
+                    .collect(),
+            )
+        })
 }
 
 /// A search running on its own thread; dropping it cancels the search
@@ -158,7 +192,10 @@ impl SearchHandle {
             let truncated = run_search(&options, &flag, |hits| {
                 let _ = tx.send(SearchEvent::Hits(hits));
             });
-            let _ = tx.send(SearchEvent::Done { truncated, cancelled: flag.load(Ordering::Relaxed) });
+            let _ = tx.send(SearchEvent::Done {
+                truncated,
+                cancelled: flag.load(Ordering::Relaxed),
+            });
         });
         Self { events, cancel }
     }
@@ -185,10 +222,17 @@ mod tests {
     use super::*;
     use std::fs;
 
-    fn search(root: &Path, query: &str, mode: SearchMode, show_hidden: bool) -> (Vec<SearchHit>, bool) {
+    fn search(
+        root: &Path,
+        query: &str,
+        mode: SearchMode,
+        show_hidden: bool,
+    ) -> (Vec<SearchHit>, bool) {
         let options = SearchOptions::new(root.to_path_buf(), query.to_string(), mode, show_hidden);
         let mut hits = Vec::new();
-        let truncated = run_search(&options, &AtomicBool::new(false), |batch| hits.extend(batch));
+        let truncated = run_search(&options, &AtomicBool::new(false), |batch| {
+            hits.extend(batch)
+        });
         (hits, truncated)
     }
 
@@ -210,31 +254,67 @@ mod tests {
         assert!(!truncated);
         assert_eq!(names(&hits), ["Música", "Música/rock/canción MUSICAL.txt"]);
         assert!(hits[0].entry.file_type.is_dir());
-        assert_eq!(hits[1].entry.path, dir.path().join("Música/rock/canción MUSICAL.txt").to_string_lossy());
+        assert_eq!(
+            hits[1].entry.path,
+            dir.path()
+                .join("Música/rock/canción MUSICAL.txt")
+                .to_string_lossy()
+        );
 
         let (hits, _) = search(dir.path(), "música", SearchMode::Name, true);
-        assert_eq!(names(&hits), [".música", ".oculta/musica.txt", "Música", "Música/rock/canción MUSICAL.txt"]);
+        assert_eq!(
+            names(&hits),
+            [
+                ".música",
+                ".oculta/musica.txt",
+                "Música",
+                "Música/rock/canción MUSICAL.txt"
+            ]
+        );
 
         // A hidden root is still searched
-        let (hits, _) = search(&dir.path().join(".oculta"), "musica", SearchMode::Name, false);
+        let (hits, _) = search(
+            &dir.path().join(".oculta"),
+            "musica",
+            SearchMode::Name,
+            false,
+        );
         assert_eq!(names(&hits), ["musica.txt"]);
     }
 
     #[test]
     fn test_content_first_line_skips_binary_and_large_files() {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("a.txt"), "uno\n\tla Canción\x1b[31m\ncanción otra vez\n").unwrap();
+        fs::write(
+            dir.path().join("a.txt"),
+            "uno\n\tla Canción\x1b[31m\ncanción otra vez\n",
+        )
+        .unwrap();
         fs::write(dir.path().join("b.bin"), b"cancion\0\x01\x02").unwrap();
         fs::write(dir.path().join("c.txt"), "nada").unwrap();
-        fs::write(dir.path().join("grande.txt"), format!("cancion\n{}", "x".repeat(100))).unwrap();
+        fs::write(
+            dir.path().join("grande.txt"),
+            format!("cancion\n{}", "x".repeat(100)),
+        )
+        .unwrap();
 
-        let mut options = SearchOptions::new(dir.path().to_path_buf(), "CANCION".into(), SearchMode::Content, false);
+        let mut options = SearchOptions::new(
+            dir.path().to_path_buf(),
+            "CANCION".into(),
+            SearchMode::Content,
+            false,
+        );
         options.max_file_bytes = 64; // grande.txt has 108 bytes
         let mut hits = Vec::new();
-        run_search(&options, &AtomicBool::new(false), |batch| hits.extend(batch));
+        run_search(&options, &AtomicBool::new(false), |batch| {
+            hits.extend(batch)
+        });
         assert_eq!(names(&hits), ["a.txt"]);
         // Control characters are replaced
-        assert_eq!(hits[0].line, Some((2, "la Canción\u{fffd}[31m".to_string())));
+        assert_eq!(
+            hits[0].line,
+            Some((2, "la Canción\u{fffd}[31m".to_string()))
+        );
 
         let (hits, _) = search(dir.path(), "cancion", SearchMode::Content, false);
         assert_eq!(names(&hits), ["a.txt", "grande.txt"]);
@@ -246,10 +326,16 @@ mod tests {
         for i in 0..10 {
             fs::write(dir.path().join(format!("f{i}.txt")), "").unwrap();
         }
-        let mut options = SearchOptions::new(dir.path().to_path_buf(), "f".into(), SearchMode::Name, false);
+        let mut options = SearchOptions::new(
+            dir.path().to_path_buf(),
+            "f".into(),
+            SearchMode::Name,
+            false,
+        );
         options.max_results = 4;
         let mut hits = Vec::new();
-        assert!(run_search(&options, &AtomicBool::new(false), |batch| hits.extend(batch)));
+        assert!(run_search(&options, &AtomicBool::new(false), |batch| hits
+            .extend(batch)));
         assert_eq!(hits.len(), 4);
 
         // Exactly at the limit is not truncated
@@ -265,17 +351,30 @@ mod tests {
     fn test_handle_reports_done_and_cancels() {
         let dir = tempfile::tempdir().unwrap();
         fs::write(dir.path().join("x.txt"), "").unwrap();
-        let options = SearchOptions::new(dir.path().to_path_buf(), "x".into(), SearchMode::Name, false);
+        let options = SearchOptions::new(
+            dir.path().to_path_buf(),
+            "x".into(),
+            SearchMode::Name,
+            false,
+        );
 
         let handle = SearchHandle::spawn(options.clone());
         let mut events = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !events.iter().any(|e| matches!(e, SearchEvent::Done { .. })) && Instant::now() < deadline {
+        while !events.iter().any(|e| matches!(e, SearchEvent::Done { .. }))
+            && Instant::now() < deadline
+        {
             events.extend(handle.poll());
             std::thread::sleep(Duration::from_millis(5));
         }
         assert!(matches!(&events[0], SearchEvent::Hits(h) if h.len() == 1));
-        assert!(matches!(events[1], SearchEvent::Done { truncated: false, cancelled: false }));
+        assert!(matches!(
+            events[1],
+            SearchEvent::Done {
+                truncated: false,
+                cancelled: false
+            }
+        ));
     }
 
     #[test]
@@ -284,7 +383,11 @@ mod tests {
         let outside = tempfile::tempdir().unwrap();
         fs::write(outside.path().join("secreto.txt"), "secreto").unwrap();
         std::os::unix::fs::symlink(outside.path(), dir.path().join("enlace")).unwrap();
-        std::os::unix::fs::symlink(outside.path().join("secreto.txt"), dir.path().join("archivo")).unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("secreto.txt"),
+            dir.path().join("archivo"),
+        )
+        .unwrap();
         // A loop back to the root
         std::os::unix::fs::symlink(dir.path(), dir.path().join("bucle")).unwrap();
 

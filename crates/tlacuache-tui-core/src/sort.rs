@@ -17,11 +17,7 @@ pub fn sort_entries(entries: &mut [FileEntry], ascending: bool) {
 
         // Natural string comparison
         let cmp = natord::compare(&a.name, &b.name);
-        if ascending {
-            cmp
-        } else {
-            cmp.reverse()
-        }
+        if ascending { cmp } else { cmp.reverse() }
     });
 }
 

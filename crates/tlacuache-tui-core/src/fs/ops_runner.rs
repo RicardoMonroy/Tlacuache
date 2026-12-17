@@ -9,15 +9,17 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use crate::ops::{ConflictAction, ConflictInfo, ConflictResolution, OperationKind, OperationProgress};
+use crate::ops::{
+    ConflictAction, ConflictInfo, ConflictResolution, OperationKind, OperationProgress,
+};
 
 const CHUNK: usize = 1024 * 1024;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
@@ -26,9 +28,15 @@ const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OpRequest {
     /// Copy `sources` into the directory `dest_dir`
-    Copy { sources: Vec<PathBuf>, dest_dir: PathBuf },
+    Copy {
+        sources: Vec<PathBuf>,
+        dest_dir: PathBuf,
+    },
     /// Move `sources` into the directory `dest_dir`
-    Move { sources: Vec<PathBuf>, dest_dir: PathBuf },
+    Move {
+        sources: Vec<PathBuf>,
+        dest_dir: PathBuf,
+    },
     /// Send `sources` to the trash
     Trash { sources: Vec<PathBuf> },
     /// Permanently delete sources without following symlinks
@@ -107,7 +115,10 @@ impl OpHandle {
     /// Request cancellation (a pending conflict is answered with Skip)
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::SeqCst);
-        let _ = self.resolve_tx.send(ConflictResolution { action: ConflictAction::Skip, new_name: None });
+        let _ = self.resolve_tx.send(ConflictResolution {
+            action: ConflictAction::Skip,
+            new_name: None,
+        });
     }
 }
 
@@ -123,8 +134,15 @@ impl OpContext for ChannelContext {
     }
 
     fn conflict(&mut self, info: &ConflictInfo) -> ConflictResolution {
-        let skip = ConflictResolution { action: ConflictAction::Skip, new_name: None };
-        if self.events.send(RunnerEvent::Conflict(info.clone())).is_err() {
+        let skip = ConflictResolution {
+            action: ConflictAction::Skip,
+            new_name: None,
+        };
+        if self
+            .events
+            .send(RunnerEvent::Conflict(info.clone()))
+            .is_err()
+        {
             return skip;
         }
         self.resolutions.recv().unwrap_or(skip)
@@ -140,12 +158,20 @@ pub fn spawn(request: OpRequest) -> OpHandle {
     let (events_tx, events_rx) = mpsc::channel();
     let (resolve_tx, resolve_rx) = mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
-    let mut ctx = ChannelContext { events: events_tx.clone(), resolutions: resolve_rx, cancel: cancel.clone() };
+    let mut ctx = ChannelContext {
+        events: events_tx.clone(),
+        resolutions: resolve_rx,
+        cancel: cancel.clone(),
+    };
     std::thread::spawn(move || {
         let report = run(&request, &mut ctx);
         let _ = events_tx.send(RunnerEvent::Finished(report));
     });
-    OpHandle { events: events_rx, resolve_tx, cancel }
+    OpHandle {
+        events: events_rx,
+        resolve_tx,
+        cancel,
+    }
 }
 
 /// Run `request` synchronously
@@ -154,18 +180,29 @@ pub fn run(request: &OpRequest, ctx: &mut dyn OpContext) -> OpReport {
     let normalized;
     let request = if let OpRequest::Delete { sources } = request {
         normalized = OpRequest::Delete {
-            sources: sources.iter().map(|source| source.components().collect()).collect(),
+            sources: sources
+                .iter()
+                .map(|source| source.components().collect())
+                .collect(),
         };
         &normalized
     } else {
         request
     };
     if let OpRequest::Delete { sources } = request {
-        let errors: Vec<_> = sources.iter()
-            .filter_map(|source| validate_delete(source).err().map(|e| format!("{}: {}", source.display(), e)))
+        let errors: Vec<_> = sources
+            .iter()
+            .filter_map(|source| {
+                validate_delete(source)
+                    .err()
+                    .map(|e| format!("{}: {}", source.display(), e))
+            })
             .collect();
         if !errors.is_empty() {
-            return OpReport { errors, ..Default::default() };
+            return OpReport {
+                errors,
+                ..Default::default()
+            };
         }
     }
     let mut runner = Runner::new(ctx, request.sources());
@@ -205,7 +242,11 @@ impl<'a> Runner<'a> {
         });
         Self {
             ctx,
-            progress: OperationProgress { total_bytes, total_files, ..Default::default() },
+            progress: OperationProgress {
+                total_bytes,
+                total_files,
+                ..Default::default()
+            },
             report: OpReport::default(),
             sticky: None,
             last_emit: Instant::now() - PROGRESS_INTERVAL,
@@ -227,7 +268,10 @@ impl<'a> Runner<'a> {
         let secs = self.started.elapsed().as_secs_f64();
         if secs > 0.0 {
             self.progress.speed_bytes_per_sec = self.progress.completed_bytes as f64 / secs;
-            let remaining = self.progress.total_bytes.saturating_sub(self.progress.completed_bytes);
+            let remaining = self
+                .progress
+                .total_bytes
+                .saturating_sub(self.progress.completed_bytes);
             self.progress.eta_seconds = (self.progress.speed_bytes_per_sec > 0.0)
                 .then(|| (remaining as f64 / self.progress.speed_bytes_per_sec) as u64);
         }
@@ -236,7 +280,9 @@ impl<'a> Runner<'a> {
     }
 
     fn error(&mut self, path: &Path, err: impl std::fmt::Display) {
-        self.report.errors.push(format!("{}: {}", path.display(), err));
+        self.report
+            .errors
+            .push(format!("{}: {}", path.display(), err));
     }
 
     fn transfer(&mut self, sources: &[PathBuf], dest_dir: &Path, is_move: bool) {
@@ -249,7 +295,10 @@ impl<'a> Runner<'a> {
                 continue;
             };
             if is_inside(dest_dir, source) {
-                self.error(source, "no se puede copiar o mover una carpeta dentro de sí misma");
+                self.error(
+                    source,
+                    "no se puede copiar o mover una carpeta dentro de sí misma",
+                );
                 continue;
             }
 
@@ -305,13 +354,19 @@ impl<'a> Runner<'a> {
             }
             if self.report.errors.len() == errors_before {
                 if is_move {
-                    let removed = if fs::symlink_metadata(source).map(|m| m.is_dir()).unwrap_or(false) {
+                    let removed = if fs::symlink_metadata(source)
+                        .map(|m| m.is_dir())
+                        .unwrap_or(false)
+                    {
                         fs::remove_dir_all(source)
                     } else {
                         fs::remove_file(source)
                     };
                     if let Err(e) = removed {
-                        self.error(source, format!("copiado, pero no se pudo borrar el original: {}", e));
+                        self.error(
+                            source,
+                            format!("copiado, pero no se pudo borrar el original: {}", e),
+                        );
                         continue;
                     }
                 }
@@ -335,7 +390,10 @@ impl<'a> Runner<'a> {
         }
 
         let resolution = match self.sticky {
-            Some(action) => ConflictResolution { action, new_name: None },
+            Some(action) => ConflictResolution {
+                action,
+                new_name: None,
+            },
             None => {
                 let info = ConflictInfo {
                     operation_id: Uuid::nil(),
@@ -345,8 +403,14 @@ impl<'a> Runner<'a> {
                     is_directory: source_meta.is_dir(),
                     source_size: source_meta.len(),
                     dest_size: dest_meta.len(),
-                    source_modified: source_meta.modified().map(OffsetDateTime::from).unwrap_or(OffsetDateTime::UNIX_EPOCH),
-                    dest_modified: dest_meta.modified().map(OffsetDateTime::from).unwrap_or(OffsetDateTime::UNIX_EPOCH),
+                    source_modified: source_meta
+                        .modified()
+                        .map(OffsetDateTime::from)
+                        .unwrap_or(OffsetDateTime::UNIX_EPOCH),
+                    dest_modified: dest_meta
+                        .modified()
+                        .map(OffsetDateTime::from)
+                        .unwrap_or(OffsetDateTime::UNIX_EPOCH),
                 };
                 let resolution = self.ctx.conflict(&info);
                 if self.ctx.cancelled() {
@@ -379,19 +443,26 @@ impl<'a> Runner<'a> {
                 let parent = target.parent().unwrap_or(Path::new("/"));
                 let new_target = match resolution.new_name {
                     Some(name) => {
-                        validate_name(&name).map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
+                        validate_name(&name)
+                            .map_err(|e| io::Error::new(io::ErrorKind::InvalidInput, e))?;
                         parent.join(name)
                     }
                     None => unique_name(target),
                 };
                 if new_target.exists() {
-                    return Err(io::Error::new(io::ErrorKind::AlreadyExists, "el nuevo nombre también existe"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::AlreadyExists,
+                        "el nuevo nombre también existe",
+                    ));
                 }
                 Plan::Write(new_target)
             }
             _ => {
                 if same_path(source, target) {
-                    return Err(io::Error::new(io::ErrorKind::InvalidInput, "origen y destino son el mismo"));
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidInput,
+                        "origen y destino son el mismo",
+                    ));
                 }
                 if source_meta.is_dir() && dest_meta.is_dir() {
                     Plan::Merge(target.to_path_buf())
@@ -437,10 +508,10 @@ impl<'a> Runner<'a> {
             }
             self.progress.completed_files += 1;
         } else if file_type.is_dir() {
-            if !target.is_dir() {
-                if let Err(e) = fs::create_dir(target) {
-                    return self.error(target, e);
-                }
+            if !target.is_dir()
+                && let Err(e) = fs::create_dir(target)
+            {
+                return self.error(target, e);
             }
             let entries = match fs::read_dir(source) {
                 Ok(r) => r,
@@ -472,7 +543,11 @@ impl<'a> Runner<'a> {
 
     fn copy_file(&mut self, source: &Path, target: &Path, meta: &fs::Metadata) -> io::Result<()> {
         let mut input = File::open(source)?;
-        let mut output = OpenOptions::new().write(true).create(true).truncate(true).open(target)?;
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(target)?;
         let mut buffer = vec![0u8; CHUNK];
         loop {
             if self.check_cancel() {
@@ -573,7 +648,9 @@ impl<'a> Runner<'a> {
             match trash_path(source) {
                 Ok(()) => {
                     self.report.done += 1;
-                    self.report.done_paths.push((source.clone(), source.clone()));
+                    self.report
+                        .done_paths
+                        .push((source.clone(), source.clone()));
                 }
                 Err(e) => self.error(source, e),
             }
@@ -586,7 +663,8 @@ impl<'a> Runner<'a> {
 
 /// Reject protected paths before scanning or deleting any source.
 fn validate_delete(path: &Path) -> Result<(), String> {
-    let home = dirs::home_dir().ok_or_else(|| "no se pudo determinar la carpeta personal".to_string())?;
+    let home =
+        dirs::home_dir().ok_or_else(|| "no se pudo determinar la carpeta personal".to_string())?;
     validate_delete_with_home(path, &home)
 }
 
@@ -603,14 +681,18 @@ fn validate_delete_with_home(path: &Path, home: &Path) -> Result<(), String> {
     }
     // Resolve parent aliases, but never resolve the final symlink: only the link is deleted.
     let resolved = if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
-        path.parent().and_then(|p| p.canonicalize().ok())
-            .zip(path.file_name()).map(|(parent, name)| parent.join(name))
+        path.parent()
+            .and_then(|p| p.canonicalize().ok())
+            .zip(path.file_name())
+            .map(|(parent, name)| parent.join(name))
     } else {
         path.canonicalize().ok()
-    }.unwrap_or_else(|| path.to_path_buf());
+    }
+    .unwrap_or_else(|| path.to_path_buf());
     let home: PathBuf = home.components().collect();
     let resolved_home = home.canonicalize().unwrap_or_else(|_| home.clone());
-    if resolved == Path::new("/") || home.starts_with(path) || resolved_home.starts_with(&resolved) {
+    if resolved == Path::new("/") || home.starts_with(path) || resolved_home.starts_with(&resolved)
+    {
         return Err("no se puede borrar la raíz, la carpeta personal ni sus ancestros".into());
     }
     Ok(())
@@ -638,7 +720,9 @@ pub fn tree_size(path: &Path) -> (u64, usize) {
 /// Whether `path` is `ancestor` or inside it
 fn is_inside(path: &Path, ancestor: &Path) -> bool {
     let path = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-    let ancestor = ancestor.canonicalize().unwrap_or_else(|_| ancestor.to_path_buf());
+    let ancestor = ancestor
+        .canonicalize()
+        .unwrap_or_else(|_| ancestor.to_path_buf());
     path.starts_with(&ancestor)
 }
 
@@ -652,7 +736,10 @@ fn same_path(a: &Path, b: &Path) -> bool {
 /// "nombre (2).ext", "nombre (3).ext"... the first that does not exist
 pub fn unique_name(target: &Path) -> PathBuf {
     let parent = target.parent().unwrap_or(Path::new("/"));
-    let file_name = target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let file_name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
     // Keep the extension of files ("a.tar.gz" -> "a (2).tar.gz" is not attempted)
     let (stem, ext) = match file_name.rfind('.') {
         Some(i) if i > 0 && !target.is_dir() => (&file_name[..i], &file_name[i..]),
@@ -687,7 +774,8 @@ pub fn rename_entry(path: &Path, new_name: &str) -> Result<PathBuf, String> {
         return Ok(target);
     }
     // Allow changing only the case of a name on case-insensitive filesystems
-    let case_change = target.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase();
+    let case_change =
+        target.to_string_lossy().to_lowercase() == path.to_string_lossy().to_lowercase();
     if fs::symlink_metadata(&target).is_ok() && !case_change {
         return Err(format!("ya existe «{}»", new_name));
     }
@@ -710,13 +798,17 @@ pub fn create_dir(parent: &Path, name: &str) -> Result<PathBuf, String> {
 pub fn create_file(parent: &Path, name: &str) -> Result<PathBuf, String> {
     validate_name(name)?;
     let target = parent.join(name);
-    OpenOptions::new().write(true).create_new(true).open(&target).map_err(|e| {
-        if e.kind() == io::ErrorKind::AlreadyExists {
-            format!("ya existe «{}»", name)
-        } else {
-            e.to_string()
-        }
-    })?;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+        .map_err(|e| {
+            if e.kind() == io::ErrorKind::AlreadyExists {
+                format!("ya existe «{}»", name)
+            } else {
+                e.to_string()
+            }
+        })?;
     Ok(target)
 }
 
@@ -741,7 +833,11 @@ fn home_trash_dir() -> Option<PathBuf> {
 /// Move `path` into `trash_dir/files` and write its `.trashinfo`
 /// (freedesktop.org Trash specification 1.0). Only works within one filesystem.
 pub fn trash_freedesktop(path: &Path, trash_dir: &Path) -> io::Result<PathBuf> {
-    let absolute = if path.is_absolute() { path.to_path_buf() } else { std::env::current_dir()?.join(path) };
+    let absolute = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()?.join(path)
+    };
     let files_dir = trash_dir.join("files");
     let info_dir = trash_dir.join("info");
     fs::create_dir_all(&files_dir)?;
@@ -762,13 +858,25 @@ pub fn trash_freedesktop(path: &Path, trash_dir: &Path) -> io::Result<PathBuf> {
         now.minute(),
         now.second()
     );
-    let info_body = format!("[Trash Info]\nPath={}\nDeletionDate={}\n", percent_encode(&absolute), date);
+    let info_body = format!(
+        "[Trash Info]\nPath={}\nDeletionDate={}\n",
+        percent_encode(&absolute),
+        date
+    );
 
     // Reserve a unique name by creating the .trashinfo atomically
     for n in 1.. {
-        let candidate = if n == 1 { name.clone() } else { format!("{}.{}", name, n) };
+        let candidate = if n == 1 {
+            name.clone()
+        } else {
+            format!("{}.{}", name, n)
+        };
         let info_path = info_dir.join(format!("{}.trashinfo", candidate));
-        let mut info = match OpenOptions::new().write(true).create_new(true).open(&info_path) {
+        let mut info = match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&info_path)
+        {
             Ok(f) => f,
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -812,7 +920,12 @@ mod tests {
 
     impl TestContext {
         fn new(answer: ConflictAction) -> Self {
-            Self { answer, conflicts: 0, cancel_on_progress: false, cancelled: false }
+            Self {
+                answer,
+                conflicts: 0,
+                cancel_on_progress: false,
+                cancelled: false,
+            }
         }
     }
 
@@ -824,7 +937,10 @@ mod tests {
         }
         fn conflict(&mut self, _: &ConflictInfo) -> ConflictResolution {
             self.conflicts += 1;
-            ConflictResolution { action: self.answer, new_name: None }
+            ConflictResolution {
+                action: self.answer,
+                new_name: None,
+            }
         }
         fn cancelled(&self) -> bool {
             self.cancelled
@@ -849,21 +965,34 @@ mod tests {
         let src = dir.path().join("src");
         let link = src.join("directory-link");
         std::os::unix::fs::symlink(src.join("carpeta"), &link).unwrap();
-        let req = OpRequest::Delete { sources: vec![link.clone()] };
+        let req = OpRequest::Delete {
+            sources: vec![link.clone()],
+        };
         assert_eq!(req.kind(), OperationKind::Delete);
-        assert_eq!(req.sources(), &[link.clone()]);
-        assert_eq!(run(&req, &mut TestContext::new(ConflictAction::Skip)).done, 1);
+        assert_eq!(req.sources(), std::slice::from_ref(&link));
+        assert_eq!(
+            run(&req, &mut TestContext::new(ConflictAction::Skip)).done,
+            1
+        );
         assert!(fs::symlink_metadata(link).is_err());
         assert!(src.join("carpeta/sub/c.txt").exists());
 
         struct ProgressContext(Vec<OperationProgress>);
         impl OpContext for ProgressContext {
-            fn progress(&mut self, progress: &OperationProgress) { self.0.push(progress.clone()); }
-            fn conflict(&mut self, _: &ConflictInfo) -> ConflictResolution { panic!("delete has no conflicts") }
-            fn cancelled(&self) -> bool { false }
+            fn progress(&mut self, progress: &OperationProgress) {
+                self.0.push(progress.clone());
+            }
+            fn conflict(&mut self, _: &ConflictInfo) -> ConflictResolution {
+                panic!("delete has no conflicts")
+            }
+            fn cancelled(&self) -> bool {
+                false
+            }
         }
         let mut ctx = ProgressContext(Vec::new());
-        let req = OpRequest::Delete { sources: vec![src.join("a.txt"), src.join("carpeta"), src.join("enlace")] };
+        let req = OpRequest::Delete {
+            sources: vec![src.join("a.txt"), src.join("carpeta"), src.join("enlace")],
+        };
         let report = run(&req, &mut ctx);
         assert_eq!((report.done, report.errors.len()), (3, 0));
         assert_eq!(fs::read_dir(src).unwrap().count(), 0);
@@ -878,8 +1007,13 @@ mod tests {
         let target = dir.path().join("src/carpeta");
         let link = dir.path().join("link");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        let req = OpRequest::Delete { sources: vec![PathBuf::from(format!("{}/", link.display()))] };
-        assert_eq!(run(&req, &mut TestContext::new(ConflictAction::Skip)).done, 1);
+        let req = OpRequest::Delete {
+            sources: vec![PathBuf::from(format!("{}/", link.display()))],
+        };
+        assert_eq!(
+            run(&req, &mut TestContext::new(ConflictAction::Skip)).done,
+            1
+        );
         assert!(fs::symlink_metadata(link).is_err());
         assert_eq!(fs::read_to_string(target.join("sub/c.txt")).unwrap(), "c");
     }
@@ -895,14 +1029,26 @@ mod tests {
         std::os::unix::fs::symlink(&parent, &alias).unwrap();
         // Exercise validation only: no protected path is ever passed to deletion.
         let protected = [
-            home.clone(), parent.clone(), dir.path().to_path_buf(),
-            alias.join("developer"), home.join("."), home.join(".."),
+            home.clone(),
+            parent.clone(),
+            dir.path().to_path_buf(),
+            alias.join("developer"),
+            home.join("."),
+            home.join(".."),
         ];
         for path in protected {
-            assert!(validate_delete_with_home(&path, &home).is_err(), "{:?}", path);
+            assert!(
+                validate_delete_with_home(&path, &home).is_err(),
+                "{:?}",
+                path
+            );
         }
         for path in [Path::new("/"), Path::new(""), Path::new("relative")] {
-            assert!(validate_delete_with_home(path, &home).is_err(), "{:?}", path);
+            assert!(
+                validate_delete_with_home(path, &home).is_err(),
+                "{:?}",
+                path
+            );
         }
         assert!(validate_delete_with_home(&home.join("sentinel"), &home).is_ok());
         assert!(validate_delete_with_home(&dir.path().join("other"), &home).is_ok());
@@ -933,7 +1079,9 @@ mod tests {
         fs::set_permissions(&parent, fs::Permissions::from_mode(0o555)).unwrap();
         // Privileged test runners can bypass mode bits.
         let can_write = fs::write(parent.join("probe"), "").is_ok();
-        let req = OpRequest::Delete { sources: vec![locked.clone(), dir.path().join("src/a.txt")] };
+        let req = OpRequest::Delete {
+            sources: vec![locked.clone(), dir.path().join("src/a.txt")],
+        };
         let report = run(&req, &mut TestContext::new(ConflictAction::Skip));
         fs::set_permissions(&parent, permissions).unwrap();
         if !can_write {
@@ -954,7 +1102,12 @@ mod tests {
         }
         let mut ctx = TestContext::new(ConflictAction::Skip);
         ctx.cancel_on_progress = true;
-        let report = run(&OpRequest::Delete { sources: vec![folder.clone()] }, &mut ctx);
+        let report = run(
+            &OpRequest::Delete {
+                sources: vec![folder.clone()],
+            },
+            &mut ctx,
+        );
         assert!(report.cancelled);
         assert_eq!(report.done, 0);
         assert!(report.errors.is_empty());
@@ -970,10 +1123,19 @@ mod tests {
             dest_dir: dst.clone(),
         };
         let report = run(&req, &mut TestContext::new(ConflictAction::Skip));
-        assert_eq!((report.done, report.skipped, report.errors.len()), (3, 0, 0));
+        assert_eq!(
+            (report.done, report.skipped, report.errors.len()),
+            (3, 0, 0)
+        );
         assert_eq!(report.done_paths[0], (src.join("a.txt"), dst.join("a.txt")));
-        assert_eq!(fs::read_to_string(dst.join("carpeta/sub/c.txt")).unwrap(), "c");
-        assert_eq!(fs::read_link(dst.join("enlace")).unwrap(), PathBuf::from("a.txt"));
+        assert_eq!(
+            fs::read_to_string(dst.join("carpeta/sub/c.txt")).unwrap(),
+            "c"
+        );
+        assert_eq!(
+            fs::read_link(dst.join("enlace")).unwrap(),
+            PathBuf::from("a.txt")
+        );
         assert!(src.join("a.txt").exists());
     }
 
@@ -981,7 +1143,10 @@ mod tests {
     fn test_move_removes_source() {
         let dir = tree();
         let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
-        let req = OpRequest::Move { sources: vec![src.join("carpeta")], dest_dir: dst.clone() };
+        let req = OpRequest::Move {
+            sources: vec![src.join("carpeta")],
+            dest_dir: dst.clone(),
+        };
         let report = run(&req, &mut TestContext::new(ConflictAction::Skip));
         assert_eq!(report.done, 1);
         assert!(!src.join("carpeta").exists());
@@ -993,7 +1158,10 @@ mod tests {
         let dir = tree();
         let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
         fs::write(dst.join("a.txt"), "viejo").unwrap();
-        let req = OpRequest::Copy { sources: vec![src.join("a.txt")], dest_dir: dst.clone() };
+        let req = OpRequest::Copy {
+            sources: vec![src.join("a.txt")],
+            dest_dir: dst.clone(),
+        };
 
         let mut ctx = TestContext::new(ConflictAction::Skip);
         assert_eq!(run(&req, &mut ctx).skipped, 1);
@@ -1014,7 +1182,10 @@ mod tests {
         fs::create_dir(dst.join("carpeta")).unwrap();
         fs::write(dst.join("carpeta/propio.txt"), "x").unwrap();
         fs::write(dst.join("carpeta/b.txt"), "viejo").unwrap();
-        let req = OpRequest::Copy { sources: vec![src.join("carpeta")], dest_dir: dst.clone() };
+        let req = OpRequest::Copy {
+            sources: vec![src.join("carpeta")],
+            dest_dir: dst.clone(),
+        };
         run(&req, &mut TestContext::new(ConflictAction::Overwrite));
         assert!(dst.join("carpeta/propio.txt").exists());
         assert_eq!(fs::read_to_string(dst.join("carpeta/b.txt")).unwrap(), "bb");
@@ -1026,7 +1197,10 @@ mod tests {
         let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
         fs::write(dst.join("a.txt"), "1").unwrap();
         fs::write(dst.join("enlace"), "2").unwrap();
-        let req = OpRequest::Copy { sources: vec![src.join("a.txt"), src.join("enlace")], dest_dir: dst };
+        let req = OpRequest::Copy {
+            sources: vec![src.join("a.txt"), src.join("enlace")],
+            dest_dir: dst,
+        };
         let mut ctx = TestContext::new(ConflictAction::SkipAll);
         let report = run(&req, &mut ctx);
         assert_eq!((report.skipped, ctx.conflicts), (2, 1));
@@ -1036,7 +1210,10 @@ mod tests {
     fn test_copy_into_itself_fails() {
         let dir = tree();
         let src = dir.path().join("src");
-        let req = OpRequest::Copy { sources: vec![src.join("carpeta")], dest_dir: src.join("carpeta/sub") };
+        let req = OpRequest::Copy {
+            sources: vec![src.join("carpeta")],
+            dest_dir: src.join("carpeta/sub"),
+        };
         let report = run(&req, &mut TestContext::new(ConflictAction::Skip));
         assert_eq!(report.errors.len(), 1);
         assert!(!src.join("carpeta/sub/carpeta").exists());
@@ -1046,7 +1223,10 @@ mod tests {
     fn test_copy_same_dir_rename_makes_copy() {
         let dir = tree();
         let src = dir.path().join("src");
-        let req = OpRequest::Copy { sources: vec![src.join("a.txt")], dest_dir: src.clone() };
+        let req = OpRequest::Copy {
+            sources: vec![src.join("a.txt")],
+            dest_dir: src.clone(),
+        };
         let mut ctx = TestContext::new(ConflictAction::Rename);
         let report = run(&req, &mut ctx);
         assert_eq!(report.done, 1);
@@ -1067,7 +1247,10 @@ mod tests {
         fs::write(src.join("grande.bin"), vec![1u8; CHUNK * 3]).unwrap();
         let mut ctx = TestContext::new(ConflictAction::Skip);
         ctx.cancel_on_progress = true;
-        let req = OpRequest::Copy { sources: vec![src.join("grande.bin"), src.join("a.txt")], dest_dir: dst.clone() };
+        let req = OpRequest::Copy {
+            sources: vec![src.join("grande.bin"), src.join("a.txt")],
+            dest_dir: dst.clone(),
+        };
         let report = run(&req, &mut ctx);
         assert!(report.cancelled);
         assert!(!dst.join("grande.bin").exists());
@@ -1079,12 +1262,18 @@ mod tests {
         let dir = tree();
         let (src, dst) = (dir.path().join("src"), dir.path().join("dst"));
         fs::write(dst.join("a.txt"), "viejo").unwrap();
-        let handle = spawn(OpRequest::Copy { sources: vec![src.join("a.txt")], dest_dir: dst.clone() });
+        let handle = spawn(OpRequest::Copy {
+            sources: vec![src.join("a.txt")],
+            dest_dir: dst.clone(),
+        });
         let report = loop {
             match handle.events.recv_timeout(Duration::from_secs(5)).unwrap() {
                 RunnerEvent::Conflict(info) => {
                     assert_eq!(info.destination, dst.join("a.txt"));
-                    handle.resolve(ConflictResolution { action: ConflictAction::Rename, new_name: Some("otro.txt".into()) });
+                    handle.resolve(ConflictResolution {
+                        action: ConflictAction::Rename,
+                        new_name: Some("otro.txt".into()),
+                    });
                 }
                 RunnerEvent::Progress(_) => {}
                 RunnerEvent::Finished(report) => break report,
@@ -1100,7 +1289,10 @@ mod tests {
         let src = dir.path().join("src");
         assert!(rename_entry(&src.join("a.txt"), "carpeta").is_err());
         assert!(rename_entry(&src.join("a.txt"), "x/y").is_err());
-        assert_eq!(rename_entry(&src.join("a.txt"), "z.txt").unwrap(), src.join("z.txt"));
+        assert_eq!(
+            rename_entry(&src.join("a.txt"), "z.txt").unwrap(),
+            src.join("z.txt")
+        );
         assert!(src.join("z.txt").exists());
 
         assert!(create_dir(&src, "carpeta").is_err());
@@ -1124,10 +1316,19 @@ mod tests {
         fs::create_dir(dir.path().join("folder")).unwrap();
         fs::write(dir.path().join("folder/child"), "child").unwrap();
         for name in ["file", "folder"] {
-            assert_eq!(create_file(dir.path(), name), Err(format!("ya existe «{}»", name)));
+            assert_eq!(
+                create_file(dir.path(), name),
+                Err(format!("ya existe «{}»", name))
+            );
         }
-        assert_eq!(fs::read_to_string(dir.path().join("file")).unwrap(), "original");
-        assert_eq!(fs::read_to_string(dir.path().join("folder/child")).unwrap(), "child");
+        assert_eq!(
+            fs::read_to_string(dir.path().join("file")).unwrap(),
+            "original"
+        );
+        assert_eq!(
+            fs::read_to_string(dir.path().join("folder/child")).unwrap(),
+            "child"
+        );
     }
 
     #[cfg(unix)]
@@ -1137,7 +1338,10 @@ mod tests {
         let link = dir.path().join("link");
         let target = dir.path().join("missing");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        assert_eq!(create_file(dir.path(), "link"), Err("ya existe «link»".into()));
+        assert_eq!(
+            create_file(dir.path(), "link"),
+            Err("ya existe «link»".into())
+        );
         assert_eq!(fs::read_link(link).unwrap(), target);
         assert!(!target.exists());
     }
@@ -1146,7 +1350,11 @@ mod tests {
     fn test_create_file_rejects_invalid_names() {
         let dir = tempfile::tempdir().unwrap();
         for name in ["", "   ", ".", "..", "x/y", "bad\0name"] {
-            assert!(create_file(dir.path(), name).is_err(), "accepted invalid name: {:?}", name);
+            assert!(
+                create_file(dir.path(), name).is_err(),
+                "accepted invalid name: {:?}",
+                name
+            );
         }
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }

@@ -28,7 +28,7 @@ pub fn open_with_default_app(path: &Path) -> io::Result<()> {
 /// Open the user's terminal emulator in `dir`
 pub fn open_terminal_in(dir: &Path) -> Result<(), String> {
     let terminal_env = std::env::var("TERMINAL").ok();
-    let program = terminal_program(terminal_env.as_deref(), |name| in_path(name))
+    let program = terminal_program(terminal_env.as_deref(), in_path)
         .ok_or("No se encontró un emulador de terminal (define $TERMINAL)")?;
     let mut parts = program.split_whitespace();
     let mut command = Command::new(parts.next().unwrap_or_default());
@@ -38,12 +38,20 @@ pub fn open_terminal_in(dir: &Path) -> Result<(), String> {
 
 /// `$TERMINAL` (it may include arguments) or the first known emulator for
 /// which `exists` is true
-pub fn terminal_program(terminal_env: Option<&str>, exists: impl Fn(&str) -> bool) -> Option<String> {
+pub fn terminal_program(
+    terminal_env: Option<&str>,
+    exists: impl Fn(&str) -> bool,
+) -> Option<String> {
     terminal_env
         .map(str::trim)
         .filter(|t| !t.is_empty())
         .map(str::to_string)
-        .or_else(|| TERMINALS.iter().find(|name| exists(name)).map(|name| name.to_string()))
+        .or_else(|| {
+            TERMINALS
+                .iter()
+                .find(|name| exists(name))
+                .map(|name| name.to_string())
+        })
 }
 
 fn in_path(name: &str) -> bool {
@@ -91,13 +99,22 @@ mod tests {
 
     #[test]
     fn terminal_env_wins_and_may_have_arguments() {
-        assert_eq!(terminal_program(Some("kitty -1"), |_| false).as_deref(), Some("kitty -1"));
-        assert_eq!(terminal_program(Some("  "), |n| n == "foot").as_deref(), Some("foot"));
+        assert_eq!(
+            terminal_program(Some("kitty -1"), |_| false).as_deref(),
+            Some("kitty -1")
+        );
+        assert_eq!(
+            terminal_program(Some("  "), |n| n == "foot").as_deref(),
+            Some("foot")
+        );
     }
 
     #[test]
     fn first_installed_emulator_is_used() {
-        assert_eq!(terminal_program(None, |n| n == "foot" || n == "xterm").as_deref(), Some("foot"));
+        assert_eq!(
+            terminal_program(None, |n| n == "foot" || n == "xterm").as_deref(),
+            Some("foot")
+        );
         assert_eq!(terminal_program(None, |_| false), None);
     }
 

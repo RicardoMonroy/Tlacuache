@@ -2,19 +2,19 @@
 
 use anyhow::Result;
 use clap::Parser;
-use ratatui::backend::CrosstermBackend;
 use ratatui::Terminal;
+use ratatui::backend::CrosstermBackend;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::{mpsc, Mutex};
+use tokio::sync::{Mutex, mpsc};
 
+use tlacuache_tui::settings::Settings;
 use tlacuache_tui::{
     app::App,
-    event_handler::{EventHandler, AppEvent, process_event},
+    event_handler::{AppEvent, EventHandler, process_event},
     init_terminal, restore_terminal,
 };
-use tlacuache_tui::settings::Settings;
 use tlacuache_tui_core::config::{Config, DEFAULT_CONFIG_TOML};
 
 /// Gestor de archivos para la terminal
@@ -49,7 +49,9 @@ fn main() -> Result<()> {
     // On errors use the defaults and say why in the status bar
     let settings = Settings::load(args.config.as_deref()).unwrap_or_else(|e| {
         let mut settings = Settings::from_config(Config::default());
-        settings.warnings.insert(0, format!("{} — se usan los valores por defecto", e));
+        settings
+            .warnings
+            .insert(0, format!("{} — se usan los valores por defecto", e));
         settings
     });
     let config_path = args.config.clone().or_else(|| Config::config_path().ok());
@@ -76,7 +78,12 @@ fn run(
     let (event_tx, mut event_rx) = mpsc::unbounded_channel();
 
     // Create app
-    let Settings { config, keymap, theme, warnings } = settings;
+    let Settings {
+        config,
+        keymap,
+        theme,
+        warnings,
+    } = settings;
     let mut app = App::new(config, keymap, start_dir, event_tx.clone())?;
     app.theme = theme;
     if let Some(path) = config_path {
@@ -106,7 +113,7 @@ fn run(
         // Process events from the event handler
         while let Ok(event) = event_rx.try_recv() {
             let mut app_guard = app_handle.blocking_lock();
-            if let Err(e) = process_event(&mut *app_guard, event) {
+            if let Err(e) = process_event(&mut app_guard, event) {
                 eprintln!("Event processing error: {}", e);
             }
         }

@@ -2,11 +2,11 @@
 
 use crossterm::event::{KeyCode, KeyEvent};
 use ratatui::{
+    Frame,
     layout::Rect,
     style::{Modifier, Style},
     text::{Line, Span},
     widgets::{Block, Borders, Clear, Paragraph},
-    Frame,
 };
 use tlacuache_tui_core::keymap::{Action, KeyMap};
 use tlacuache_tui_core::theme::Theme;
@@ -14,7 +14,15 @@ use tlacuache_tui_core::theme::Theme;
 use crate::ui::theme::{color, fg};
 
 /// Groups in display order
-const GROUPS: [&str; 7] = ["Navegación", "Selección", "Archivos", "Pestañas", "Foco", "Paneles y vistas", "General"];
+const GROUPS: [&str; 7] = [
+    "Navegación",
+    "Selección",
+    "Archivos",
+    "Pestañas",
+    "Foco",
+    "Paneles y vistas",
+    "General",
+];
 
 /// Keys that aren't in the keymap
 const FIXED: [(&str, &[(&str, &str)]); 3] = [
@@ -73,16 +81,26 @@ impl HelpView {
                 let keys = if keys.is_empty() {
                     "—".to_string()
                 } else {
-                    keys.iter().map(|k| k.to_string()).collect::<Vec<_>>().join(" / ")
+                    keys.iter()
+                        .map(|k| k.to_string())
+                        .collect::<Vec<_>>()
+                        .join(" / ")
                 };
                 rows.push((Some(keys), action.description().to_string()));
             }
         }
         for (heading, keys) in FIXED {
             push_heading(&mut rows, heading);
-            rows.extend(keys.iter().map(|(k, d)| (Some(k.to_string()), d.to_string())));
+            rows.extend(
+                keys.iter()
+                    .map(|(k, d)| (Some(k.to_string()), d.to_string())),
+            );
         }
-        Self { rows, scroll: 0, page: 10 }
+        Self {
+            rows,
+            scroll: 0,
+            page: 10,
+        }
     }
 
     /// Scroll with a key; returns false when the help should close
@@ -93,7 +111,9 @@ impl HelpView {
             KeyCode::Up | KeyCode::Char('k') => self.scroll = self.scroll.saturating_sub(1),
             KeyCode::Down | KeyCode::Char('j') => self.scroll = (self.scroll + 1).min(max),
             KeyCode::PageUp => self.scroll = self.scroll.saturating_sub(self.page),
-            KeyCode::PageDown | KeyCode::Char(' ') => self.scroll = (self.scroll + self.page).min(max),
+            KeyCode::PageDown | KeyCode::Char(' ') => {
+                self.scroll = (self.scroll + self.page).min(max)
+            }
             KeyCode::Home => self.scroll = 0,
             KeyCode::End => self.scroll = max,
             _ => {}
@@ -109,8 +129,19 @@ impl HelpView {
 
     /// Draw the help centered on `screen`; returns the area it covers
     pub fn render(&mut self, frame: &mut Frame, screen: Rect, theme: &Theme) -> Rect {
-        let key_width = self.rows.iter().filter_map(|(k, _)| k.as_ref()).map(|k| k.chars().count()).max().unwrap_or(0);
-        let desc_width = self.rows.iter().map(|(_, d)| d.chars().count()).max().unwrap_or(0);
+        let key_width = self
+            .rows
+            .iter()
+            .filter_map(|(k, _)| k.as_ref())
+            .map(|k| k.chars().count())
+            .max()
+            .unwrap_or(0);
+        let desc_width = self
+            .rows
+            .iter()
+            .map(|(_, d)| d.chars().count())
+            .max()
+            .unwrap_or(0);
         let width = ((key_width + desc_width + 7) as u16).min(screen.width.saturating_sub(2));
         let height = (self.rows.len() as u16 + 2).min(screen.height.saturating_sub(2));
         let area = Rect {
@@ -139,13 +170,23 @@ impl HelpView {
             .collect();
 
         let more = self.scroll + self.page < self.rows.len();
-        let footer = if self.scroll > 0 || more { " ↑↓ RePág AvPág desplazar · Esc cerrar " } else { " Esc cerrar " };
+        let footer = if self.scroll > 0 || more {
+            " ↑↓ RePág AvPág desplazar · Esc cerrar "
+        } else {
+            " Esc cerrar "
+        };
         let block = Block::default()
             .borders(Borders::ALL)
             .style(fg(theme.dialog.foreground).bg(color(theme.dialog.background)))
             .border_style(fg(theme.dialog.border.color))
-            .title(Span::styled(" Atajos de teclado ", Style::default().add_modifier(Modifier::BOLD)))
-            .title_bottom(Line::from(Span::styled(footer, fg(theme.foreground_inactive))));
+            .title(Span::styled(
+                " Atajos de teclado ",
+                Style::default().add_modifier(Modifier::BOLD),
+            ))
+            .title_bottom(Line::from(Span::styled(
+                footer,
+                fg(theme.foreground_inactive),
+            )));
         frame.render_widget(Clear, area);
         frame.render_widget(Paragraph::new(lines).block(block), area);
         area
@@ -166,14 +207,26 @@ mod tests {
 
     #[test]
     fn lists_every_action_with_configured_keys() {
-        let keys = KeysConfig { bindings: [("new_tab".to_string(), KeySpec::One("Ctrl+N".into()))].into() };
+        let keys = KeysConfig {
+            bindings: [("new_tab".to_string(), KeySpec::One("Ctrl+N".into()))].into(),
+        };
         let (keymap, _) = KeyMap::from_config(&keys);
         let help = HelpView::new(&keymap);
         for action in Action::all() {
-            assert!(help.rows.iter().any(|(_, d)| d == action.description()), "{}", action);
+            assert!(
+                help.rows.iter().any(|(_, d)| d == action.description()),
+                "{}",
+                action
+            );
         }
-        assert!(help.rows.contains(&(Some("Ctrl+N".into()), "Nueva pestaña".into())));
-        assert!(help.rows.contains(&(Some("Ctrl+H / Alt+.".into()), "Mostrar / ocultar archivos ocultos".into())));
+        assert!(
+            help.rows
+                .contains(&(Some("Ctrl+N".into()), "Nueva pestaña".into()))
+        );
+        assert!(help.rows.contains(&(
+            Some("Ctrl+H / Alt+.".into()),
+            "Mostrar / ocultar archivos ocultos".into()
+        )));
     }
 
     #[test]

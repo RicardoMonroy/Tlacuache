@@ -2,6 +2,9 @@
 name = "tlacuache-tui"
 version = "0.1.0"
 edition = "2024"
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
 
 [dependencies]
 tlacuache-tui-core = { path = "../tlacuache-tui-core" }
@@ -32,7 +35,8 @@ flate2 = { workspace = true }
 tar = { workspace = true }
 zip = { workspace = true }
 nix = { workspace = true }
-vte = { workspace = true }
+# El parser de secuencias de escape, no el widget `vte4` de la GUI.
+vte = "0.12"
 portable-pty = { workspace = true }
 signal-hook = { workspace = true }
 signal-hook-tokio = { workspace = true }

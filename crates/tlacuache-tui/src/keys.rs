@@ -60,16 +60,46 @@ mod tests {
 
     #[test]
     fn converts_plain_and_modified_keys() {
-        assert_eq!(key_from_event(&ev(KeyCode::F(5), KeyModifiers::NONE)), parsed("F5"));
-        assert_eq!(key_from_event(&ev(KeyCode::Delete, KeyModifiers::NONE)), parsed("Supr"));
-        assert_eq!(key_from_event(&ev(KeyCode::Delete, KeyModifiers::SHIFT)), parsed("Shift+Supr"));
-        assert_eq!(key_from_event(&ev(KeyCode::Char('h'), KeyModifiers::CONTROL)), parsed("Ctrl+H"));
-        assert_eq!(key_from_event(&ev(KeyCode::Char('.'), KeyModifiers::ALT)), parsed("Alt+."));
-        assert_eq!(key_from_event(&ev(KeyCode::PageDown, KeyModifiers::CONTROL)), parsed("Ctrl+AvPág"));
-        assert_eq!(key_from_event(&ev(KeyCode::Left, KeyModifiers::ALT)), parsed("Alt+←"));
-        assert_eq!(key_from_event(&ev(KeyCode::Down, KeyModifiers::SHIFT)), parsed("Shift+↓"));
-        assert_eq!(key_from_event(&ev(KeyCode::Char(' '), KeyModifiers::NONE)), parsed("Espacio"));
-        assert_eq!(key_from_event(&ev(KeyCode::BackTab, KeyModifiers::SHIFT)), parsed("Shift+Tab"));
+        assert_eq!(
+            key_from_event(&ev(KeyCode::F(5), KeyModifiers::NONE)),
+            parsed("F5")
+        );
+        assert_eq!(
+            key_from_event(&ev(KeyCode::Delete, KeyModifiers::NONE)),
+            parsed("Supr")
+        );
+        assert_eq!(
+            key_from_event(&ev(KeyCode::Delete, KeyModifiers::SHIFT)),
+            parsed("Shift+Supr")
+        );
+        assert_eq!(
+            key_from_event(&ev(KeyCode::Char('h'), KeyModifiers::CONTROL)),
+            parsed("Ctrl+H")
+        );
+        assert_eq!(
+            key_from_event(&ev(KeyCode::Char('.'), KeyModifiers::ALT)),
+            parsed("Alt+.")
+        );
+        assert_eq!(
+            key_from_event(&ev(KeyCode::PageDown, KeyModifiers::CONTROL)),
+            parsed("Ctrl+AvPág")
+        );
+        assert_eq!(
+            key_from_event(&ev(KeyCode::Left, KeyModifiers::ALT)),
+            parsed("Alt+←")
+        );
+        assert_eq!(
+            key_from_event(&ev(KeyCode::Down, KeyModifiers::SHIFT)),
+            parsed("Shift+↓")
+        );
+        assert_eq!(
+            key_from_event(&ev(KeyCode::Char(' '), KeyModifiers::NONE)),
+            parsed("Espacio")
+        );
+        assert_eq!(
+            key_from_event(&ev(KeyCode::BackTab, KeyModifiers::SHIFT)),
+            parsed("Shift+Tab")
+        );
         assert_eq!(key_from_event(&ev(KeyCode::Null, KeyModifiers::NONE)), None);
     }
 
@@ -77,21 +107,39 @@ mod tests {
     fn shift_is_normalized_for_characters() {
         // Terminals report Shift+n as 'N' (with or without SHIFT)
         let upper = key_from_event(&ev(KeyCode::Char('N'), KeyModifiers::SHIFT));
-        assert_eq!(upper, key_from_event(&ev(KeyCode::Char('N'), KeyModifiers::NONE)));
+        assert_eq!(
+            upper,
+            key_from_event(&ev(KeyCode::Char('N'), KeyModifiers::NONE))
+        );
         assert_eq!(upper, parsed("Shift+N"));
         assert_eq!(
-            key_from_event(&ev(KeyCode::Char('N'), KeyModifiers::CONTROL | KeyModifiers::SHIFT)),
+            key_from_event(&ev(
+                KeyCode::Char('N'),
+                KeyModifiers::CONTROL | KeyModifiers::SHIFT
+            )),
             parsed("Ctrl+Shift+N")
         );
         // '?' already includes Shift
-        assert_eq!(key_from_event(&ev(KeyCode::Char('?'), KeyModifiers::SHIFT)), parsed("?"));
+        assert_eq!(
+            key_from_event(&ev(KeyCode::Char('?'), KeyModifiers::SHIFT)),
+            parsed("?")
+        );
     }
 
     #[test]
     fn typed_chars_ignore_shift_only() {
-        assert_eq!(typed_char(&ev(KeyCode::Char('a'), KeyModifiers::NONE)), Some('a'));
-        assert_eq!(typed_char(&ev(KeyCode::Char('A'), KeyModifiers::SHIFT)), Some('A'));
-        assert_eq!(typed_char(&ev(KeyCode::Char('a'), KeyModifiers::CONTROL)), None);
+        assert_eq!(
+            typed_char(&ev(KeyCode::Char('a'), KeyModifiers::NONE)),
+            Some('a')
+        );
+        assert_eq!(
+            typed_char(&ev(KeyCode::Char('A'), KeyModifiers::SHIFT)),
+            Some('A')
+        );
+        assert_eq!(
+            typed_char(&ev(KeyCode::Char('a'), KeyModifiers::CONTROL)),
+            None
+        );
         assert_eq!(typed_char(&ev(KeyCode::Char('.'), KeyModifiers::ALT)), None);
         assert_eq!(typed_char(&ev(KeyCode::F(2), KeyModifiers::NONE)), None);
     }

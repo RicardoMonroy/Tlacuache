@@ -80,7 +80,11 @@ mod tests {
 
     #[test]
     fn test_accent_insensitive() {
-        let entries = vec![make_entry("Música"), make_entry("Vídeos"), make_entry("año.txt")];
+        let entries = vec![
+            make_entry("Música"),
+            make_entry("Vídeos"),
+            make_entry("año.txt"),
+        ];
         assert_eq!(filter_entries(&entries, "musica")[0].name, "Música");
         assert_eq!(filter_entries(&entries, "VIDEO")[0].name, "Vídeos");
         assert_eq!(filter_entries(&entries, "ano")[0].name, "año.txt");

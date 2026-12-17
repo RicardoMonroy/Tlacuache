@@ -37,13 +37,18 @@ impl OperationQueue {
             paused: Arc::new(Mutex::new(false)),
             conflict_tx: None,
             conflict_rx: None,
-            resolver: Arc::new(crate::ops::AutoConflictResolver::new(crate::ops::ConflictAction::Skip)),
+            resolver: Arc::new(crate::ops::AutoConflictResolver::new(
+                crate::ops::ConflictAction::Skip,
+            )),
             progress_tx,
         };
         (queue, progress_rx)
     }
 
-    pub fn with_resolver(max_concurrent: usize, resolver: Arc<dyn ConflictResolver>) -> (Self, Receiver<OperationProgressUpdate>) {
+    pub fn with_resolver(
+        max_concurrent: usize,
+        resolver: Arc<dyn ConflictResolver>,
+    ) -> (Self, Receiver<OperationProgressUpdate>) {
         let (progress_tx, progress_rx) = bounded(100);
         let queue = Self {
             pending: Arc::new(Mutex::new(VecDeque::new())),
@@ -73,7 +78,9 @@ impl OperationQueue {
             paused: Arc::new(Mutex::new(false)),
             conflict_tx: Some(conflict_tx),
             conflict_rx: Some(conflict_rx),
-            resolver: Arc::new(crate::ops::AutoConflictResolver::new(crate::ops::ConflictAction::Skip)),
+            resolver: Arc::new(crate::ops::AutoConflictResolver::new(
+                crate::ops::ConflictAction::Skip,
+            )),
             progress_tx,
         };
         (queue, progress_rx)
@@ -126,7 +133,12 @@ impl OperationQueue {
     }
 
     /// Update operation progress
-    pub async fn update_progress(&self, operation_id: uuid::Uuid, progress: crate::ops::OperationProgress, state: OperationState) {
+    pub async fn update_progress(
+        &self,
+        operation_id: uuid::Uuid,
+        progress: crate::ops::OperationProgress,
+        state: OperationState,
+    ) {
         let update = OperationProgressUpdate {
             operation_id,
             progress: progress.clone(),
@@ -245,10 +257,10 @@ impl OperationQueue {
         // Try to use the conflict channel first
         if let Some(tx) = &self.conflict_tx {
             let _ = tx.send(conflict.clone()).await;
-            if let Some(rx) = &self.conflict_rx {
-                if let Ok(resolution) = rx.recv().await {
-                    return resolution;
-                }
+            if let Some(rx) = &self.conflict_rx
+                && let Ok(resolution) = rx.recv().await
+            {
+                return resolution;
             }
         }
 
@@ -267,7 +279,7 @@ impl Default for OperationQueue {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ops::OperationKind;
+
     use std::path::PathBuf;
 
     #[tokio::test]
@@ -280,7 +292,10 @@ mod tests {
     #[tokio::test]
     async fn test_enqueue() {
         let (queue, _rx) = OperationQueue::new(2);
-        let op = Operation::copy(vec![PathBuf::from("/tmp/a.txt")], PathBuf::from("/tmp/dest"));
+        let op = Operation::copy(
+            vec![PathBuf::from("/tmp/a.txt")],
+            PathBuf::from("/tmp/dest"),
+        );
         queue.enqueue(op).await;
         assert_eq!(queue.pending_count().await, 1);
     }
@@ -290,8 +305,14 @@ mod tests {
         let (queue, _rx) = OperationQueue::new(2);
         assert!(queue.can_start_more().await);
 
-        let op1 = Operation::copy(vec![PathBuf::from("/tmp/a.txt")], PathBuf::from("/tmp/dest1"));
-        let op2 = Operation::copy(vec![PathBuf::from("/tmp/b.txt")], PathBuf::from("/tmp/dest2"));
+        let op1 = Operation::copy(
+            vec![PathBuf::from("/tmp/a.txt")],
+            PathBuf::from("/tmp/dest1"),
+        );
+        let op2 = Operation::copy(
+            vec![PathBuf::from("/tmp/b.txt")],
+            PathBuf::from("/tmp/dest2"),
+        );
         queue.start_operation(op1).await;
         queue.start_operation(op2).await;
 

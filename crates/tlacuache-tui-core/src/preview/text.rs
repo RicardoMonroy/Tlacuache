@@ -28,14 +28,22 @@ pub enum PreviewContent {
     /// File that does not look like text
     Binary,
     /// Directory: number of entries and the first names (directories first)
-    Directory { total: usize, sample: Vec<(String, bool)> },
+    Directory {
+        total: usize,
+        sample: Vec<(String, bool)>,
+    },
     /// Anything that could not be read
     Error(String),
 }
 
 /// Load a preview for `path`, reading at most `max_bytes` bytes and keeping at
 /// most `max_lines` lines (or directory entries).
-pub fn load_preview(path: &Path, max_bytes: usize, max_lines: usize, show_hidden: bool) -> PreviewContent {
+pub fn load_preview(
+    path: &Path,
+    max_bytes: usize,
+    max_lines: usize,
+    show_hidden: bool,
+) -> PreviewContent {
     let metadata = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(e) => return PreviewContent::Error(e.to_string()),
@@ -62,7 +70,11 @@ pub fn load_preview(path: &Path, max_bytes: usize, max_lines: usize, show_hidden
     }
 
     let text = String::from_utf8_lossy(&bytes);
-    let mut lines: Vec<String> = text.lines().take(max_lines + 1).map(sanitize_line).collect();
+    let mut lines: Vec<String> = text
+        .lines()
+        .take(max_lines + 1)
+        .map(sanitize_line)
+        .collect();
     let truncated = lines.len() > max_lines || metadata.len() > bytes.len() as u64;
     lines.truncate(max_lines);
 
@@ -78,7 +90,10 @@ pub(crate) fn looks_binary(bytes: &[u8]) -> bool {
     }
     let text = String::from_utf8_lossy(sniff);
     let total = text.chars().count().max(1);
-    let invalid = text.chars().filter(|&c| c == char::REPLACEMENT_CHARACTER).count();
+    let invalid = text
+        .chars()
+        .filter(|&c| c == char::REPLACEMENT_CHARACTER)
+        .count();
     // A cut multi-byte character at the end of the sample is not a sign of binary
     invalid > 1 && invalid * 10 > total
 }
@@ -92,7 +107,7 @@ pub fn sanitize_line(line: &str) -> String {
         match c {
             '\t' => {
                 let spaces = TAB_WIDTH - column % TAB_WIDTH;
-                out.extend(std::iter::repeat(' ').take(spaces));
+                out.extend(std::iter::repeat_n(' ', spaces));
                 column += spaces;
             }
             '\r' => {}
@@ -128,7 +143,10 @@ fn load_directory(path: &Path, max_entries: usize, show_hidden: bool) -> Preview
     let total = entries.len();
     entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| natord::compare(&a.0, &b.0)));
     entries.truncate(max_entries);
-    let sample = entries.into_iter().map(|(name, is_dir)| (sanitize_line(&name), is_dir)).collect();
+    let sample = entries
+        .into_iter()
+        .map(|(name, is_dir)| (sanitize_line(&name), is_dir))
+        .collect();
 
     PreviewContent::Directory { total, sample }
 }
@@ -143,7 +161,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.txt");
         fs::write(&path, "uno\ndos\r\ntres").unwrap();
-        let PreviewContent::Text(t) = load_preview(&path, 1024, 100, false) else { panic!() };
+        let PreviewContent::Text(t) = load_preview(&path, 1024, 100, false) else {
+            panic!()
+        };
         assert_eq!(t.lines, ["uno", "dos", "tres"]);
         assert!(!t.truncated);
     }
@@ -153,11 +173,15 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("a.txt");
         fs::write(&path, "1\n2\n3\n4\n").unwrap();
-        let PreviewContent::Text(t) = load_preview(&path, 1024, 2, false) else { panic!() };
+        let PreviewContent::Text(t) = load_preview(&path, 1024, 2, false) else {
+            panic!()
+        };
         assert_eq!(t.lines, ["1", "2"]);
         assert!(t.truncated);
 
-        let PreviewContent::Text(t) = load_preview(&path, 3, 100, false) else { panic!() };
+        let PreviewContent::Text(t) = load_preview(&path, 3, 100, false) else {
+            panic!()
+        };
         assert_eq!(t.lines, ["1", "2"]);
         assert!(t.truncated);
     }
@@ -171,7 +195,10 @@ mod tests {
 
         let latin1 = dir.path().join("b.bin");
         fs::write(&latin1, [0xff, 0xfe, 0xfa, 0xfb, b'a', 0xfc, 0xfd]).unwrap();
-        assert_eq!(load_preview(&latin1, 1024, 10, false), PreviewContent::Binary);
+        assert_eq!(
+            load_preview(&latin1, 1024, 10, false),
+            PreviewContent::Binary
+        );
 
         let empty = dir.path().join("vacio");
         fs::write(&empty, "").unwrap();
@@ -184,7 +211,9 @@ mod tests {
         let path = dir.path().join("a.txt");
         fs::write(&path, "año").unwrap();
         // Cut in the middle of 'ñ'
-        let PreviewContent::Text(t) = load_preview(&path, 2, 10, false) else { panic!() };
+        let PreviewContent::Text(t) = load_preview(&path, 2, 10, false) else {
+            panic!()
+        };
         assert!(t.truncated);
     }
 
@@ -203,14 +232,24 @@ mod tests {
         fs::write(dir.path().join(".oculto"), "").unwrap();
         fs::create_dir(dir.path().join("zeta")).unwrap();
 
-        let PreviewContent::Directory { total, sample } = load_preview(dir.path(), 0, 10, false) else { panic!() };
+        let PreviewContent::Directory { total, sample } = load_preview(dir.path(), 0, 10, false)
+        else {
+            panic!()
+        };
         assert_eq!(total, 3);
         assert_eq!(
             sample,
-            [("zeta".to_string(), true), ("b2.txt".to_string(), false), ("b10.txt".to_string(), false)]
+            [
+                ("zeta".to_string(), true),
+                ("b2.txt".to_string(), false),
+                ("b10.txt".to_string(), false)
+            ]
         );
 
-        let PreviewContent::Directory { total, sample } = load_preview(dir.path(), 0, 1, true) else { panic!() };
+        let PreviewContent::Directory { total, sample } = load_preview(dir.path(), 0, 1, true)
+        else {
+            panic!()
+        };
         assert_eq!(total, 4);
         assert_eq!(sample.len(), 1);
     }
