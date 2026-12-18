@@ -9,7 +9,6 @@ pub mod clipboard;
 pub mod complete;
 pub mod config;
 pub mod entry;
-pub mod filetype;
 pub mod filter;
 pub mod fs;
 pub mod history;
@@ -26,7 +25,6 @@ pub mod undo;
 pub use age::AgeBucket;
 pub use config::Config;
 pub use entry::{FileEntry, FileType};
-pub use filetype::{FileTypeCategory, get_file_category, get_mime_type};
 pub use filter::filter_entries;
 pub use history::History;
 pub use keymap::{Action, Key, KeyMap, KeyName};
@@ -44,11 +42,10 @@ mod tests {
         let _ = crate::entry::FileType::File;
         let _ = crate::sort::SortBy::Name;
         let _ = crate::filter::filter_entries(&[], "");
-        let _ = crate::age::AgeBucket::Now;
+        let _ = crate::age::AgeBucket::Hour;
         let _ = crate::history::History::new();
         let _ = crate::config::Config::default();
         let _ = crate::keymap::KeyMap::with_defaults();
         let _ = crate::shell::Shell::default();
-        let _ = crate::filetype::FileTypeCategory::Text;
     }
 }

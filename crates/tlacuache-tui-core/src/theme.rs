@@ -3,7 +3,7 @@
 //! Every theme is merged over the bundled `nord` theme, so a user theme may
 //! define only the keys it wants to change.
 
-use crate::age::AgeBucket;
+use crate::age::{Age, AgeBucket};
 use serde::{Deserialize, Deserializer};
 use std::path::{Path, PathBuf};
 use toml::{Table, Value};
@@ -223,17 +223,17 @@ impl Theme {
     }
 
     /// Color of the "Edad" column for `bucket`
-    pub fn age_color(&self, bucket: AgeBucket) -> ThemeColor {
-        let age = &self.age;
-        match bucket {
-            AgeBucket::Now => age.now,
-            AgeBucket::Seconds(_) => age.minute,
-            AgeBucket::Minutes(_) => age.hour,
-            AgeBucket::Hours(_) => age.day,
-            AgeBucket::Days(d) if d < 7 => age.week,
-            AgeBucket::Days(_) => age.month,
-            AgeBucket::Months(_) => age.year,
-            AgeBucket::Years(_) => age.old,
+    /// Color of an age. The GUI's five buckets map to the theme colors
+    /// that cover the same span (`now`, `minute` and `hour` stay for user
+    /// themes but are no longer used)
+    pub fn age_color(&self, age: &Age) -> ThemeColor {
+        let colors = &self.age;
+        match age.bucket {
+            AgeBucket::Hour => colors.day,
+            AgeBucket::Day => colors.week,
+            AgeBucket::Week => colors.month,
+            AgeBucket::Month => colors.year,
+            AgeBucket::Year => colors.old,
         }
     }
 }
@@ -359,10 +359,14 @@ mod tests {
 
     #[test]
     fn age_buckets_map_to_colors() {
+        use std::time::Duration;
         let theme = Theme::default();
-        assert_eq!(theme.age_color(AgeBucket::Now), theme.age.now);
-        assert_eq!(theme.age_color(AgeBucket::Days(3)), theme.age.week);
-        assert_eq!(theme.age_color(AgeBucket::Days(20)), theme.age.month);
-        assert_eq!(theme.age_color(AgeBucket::Years(2)), theme.age.old);
+        let color =
+            |days: u64| theme.age_color(&Age::from_duration(Duration::from_secs(days * 86400)));
+        assert_eq!(color(0), theme.age.day);
+        assert_eq!(color(3), theme.age.week);
+        assert_eq!(color(20), theme.age.month);
+        assert_eq!(color(90), theme.age.year);
+        assert_eq!(color(800), theme.age.old);
     }
 }

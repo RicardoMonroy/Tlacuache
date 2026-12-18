@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use time::{OffsetDateTime, UtcOffset, macros::format_description};
 use tlacuache_tui_core::{
-    age::calculate_age,
+    age::{age_text, calculate_age},
     complete::{common_prefix, matching_dirs, split_last_component},
     config::ViewMode,
     entry::{FileEntry, FileType},
@@ -941,7 +941,7 @@ impl TabPage {
                     cells.push(Cell::from(modified));
                 }
                 cells.push(Cell::from(
-                    Line::styled(age.display(), fg(theme.age_color(age)))
+                    Line::styled(age_text(&age), fg(theme.age_color(&age)))
                         .alignment(Alignment::Right),
                 ));
                 Row::new(cells)

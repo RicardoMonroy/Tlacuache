@@ -2946,7 +2946,6 @@ dependencies = [
  "gio",
  "glib",
  "ignore",
- "mime_guess",
  "nix",
  "pulldown-cmark",
  "regex",
