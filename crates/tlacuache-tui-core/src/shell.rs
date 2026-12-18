@@ -254,108 +254,16 @@ end
     }
 }
 
-/// Quote a string for POSIX shells (bash, zsh, sh, etc.)
+/// Quote a string for POSIX shells (bash, zsh, sh, etc.): always in single
+/// quotes, where nothing expands (`$`, `` ` ``, `*`, `!` history expansion…).
+/// Shared with the GUI (`tlacuache_core::shell`, tested with real shells)
 fn quote_posix(s: &str) -> String {
-    if s.is_empty() {
-        return "''".to_string();
-    }
-
-    // Check if the string needs quoting
-    let needs_quote = s.chars().any(|c| {
-        c.is_whitespace()
-            || matches!(
-                c,
-                '|' | '&'
-                    | ';'
-                    | '('
-                    | ')'
-                    | '<'
-                    | '>'
-                    | '$'
-                    | '`'
-                    | '\\'
-                    | '"'
-                    | '\''
-                    | '*'
-                    | '?'
-                    | '['
-                    | ']'
-                    | '{'
-                    | '}'
-                    | '~'
-                    | '#'
-                    | '='
-                    | '%'
-            )
-    });
-
-    if !needs_quote {
-        return s.to_string();
-    }
-
-    // Use single quotes, escaping any single quotes inside
-    let mut result = String::with_capacity(s.len() + 2);
-    result.push('\'');
-    for c in s.chars() {
-        if c == '\'' {
-            result.push_str("'\\''");
-        } else {
-            result.push(c);
-        }
-    }
-    result.push('\'');
-    result
+    tlacuache_core::shell::quote(s, tlacuache_core::shell::ShellKind::Posix)
 }
 
-/// Quote a string for fish shell
+/// Quote a string for fish (shared with the GUI)
 fn quote_fish(s: &str) -> String {
-    if s.is_empty() {
-        return "''".to_string();
-    }
-
-    let needs_quote = s.chars().any(|c| {
-        c.is_whitespace()
-            || matches!(
-                c,
-                '|' | '&'
-                    | ';'
-                    | '('
-                    | ')'
-                    | '<'
-                    | '>'
-                    | '$'
-                    | '`'
-                    | '\\'
-                    | '"'
-                    | '\''
-                    | '*'
-                    | '?'
-                    | '['
-                    | ']'
-                    | '{'
-                    | '}'
-                    | '~'
-                    | '#'
-                    | '='
-                    | ','
-            )
-    });
-
-    if !needs_quote {
-        return s.to_string();
-    }
-
-    // Fish uses single quotes, escaping with backslash
-    let mut result = String::with_capacity(s.len() + 2);
-    result.push('\'');
-    for c in s.chars() {
-        if c == '\'' || c == '\\' {
-            result.push('\\');
-        }
-        result.push(c);
-    }
-    result.push('\'');
-    result
+    tlacuache_core::shell::quote(s, tlacuache_core::shell::ShellKind::Fish)
 }
 
 /// Quote a string for PowerShell
@@ -567,8 +475,10 @@ mod tests {
             ("/a b", " cd -- '/a b'", " cd '/a b'"),
             ("/a'b", " cd -- '/a'\\''b'", " cd '/a\\'b'"),
             ("/$HOME", " cd -- '/$HOME'", " cd '/$HOME'"),
-            ("-inicial", " cd -- -inicial", " cd ./-inicial"),
-            ("/México/ñ", " cd -- /México/ñ", " cd /México/ñ"),
+            ("-inicial", " cd -- '-inicial'", " cd './-inicial'"),
+            ("/México/ñ", " cd -- '/México/ñ'", " cd '/México/ñ'"),
+            // `!` is history expansion in interactive bash: always quoted
+            ("/a!b", " cd -- '/a!b'", " cd '/a!b'"),
         ] {
             assert_eq!(Shell::Posix.sync_cd_command(path), posix);
             assert_eq!(Shell::Fish.sync_cd_command(path), fish);
@@ -616,9 +526,10 @@ mod tests {
 
     #[test]
     fn test_quote_posix_simple() {
-        assert_eq!(quote_posix("hello"), "hello");
+        // Always single-quoted, even when nothing would expand
+        assert_eq!(quote_posix("hello"), "'hello'");
         assert_eq!(quote_posix("hello world"), "'hello world'");
-        assert_eq!(quote_posix("file.txt"), "file.txt");
+        assert_eq!(quote_posix("file.txt"), "'file.txt'");
     }
 
     #[test]
@@ -652,17 +563,20 @@ mod tests {
     #[test]
     fn test_shell_build_command() {
         let shell = Shell::Posix;
-        assert_eq!(shell.build_command("ls", &["-la", "/home"]), "ls -la /home");
+        assert_eq!(
+            shell.build_command("ls", &["-la", "/home"]),
+            "'ls' '-la' '/home'"
+        );
         assert_eq!(
             shell.build_command("cp", &["file one.txt", "file two.txt"]),
-            "cp 'file one.txt' 'file two.txt'"
+            "'cp' 'file one.txt' 'file two.txt'"
         );
     }
 
     #[test]
     fn test_shell_cd() {
         let shell = Shell::Posix;
-        assert_eq!(shell.build_cd("/home/user"), "cd /home/user");
+        assert_eq!(shell.build_cd("/home/user"), "cd '/home/user'");
 
         let shell = Shell::PowerShell;
         assert_eq!(shell.build_cd("C:\\Users"), "Set-Location C:\\Users");
