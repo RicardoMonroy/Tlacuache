@@ -19,23 +19,10 @@ pub fn filter_entries(entries: &[FileEntry], query: &str) -> Vec<FileEntry> {
         .collect()
 }
 
-/// Normalize string for comparison (lowercase, remove accents)
+/// Text for comparison without case or accents (the GUI's folding, so the
+/// ñ counts as n and typing without dead keys works)
 pub(crate) fn normalize_string(s: &str) -> String {
-    s.to_lowercase().chars().map(strip_accent).collect()
-}
-
-/// Map common accented Latin letters (already lowercased) to their base letter
-fn strip_accent(c: char) -> char {
-    match c {
-        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
-        'é' | 'è' | 'ê' | 'ë' => 'e',
-        'í' | 'ì' | 'î' | 'ï' => 'i',
-        'ó' | 'ò' | 'ô' | 'ö' | 'õ' => 'o',
-        'ú' | 'ù' | 'û' | 'ü' => 'u',
-        'ñ' => 'n',
-        'ç' => 'c',
-        _ => c,
-    }
+    tlacuache_core::text::fold_for_search(s)
 }
 
 #[cfg(test)]

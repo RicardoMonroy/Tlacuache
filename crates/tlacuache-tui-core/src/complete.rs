@@ -28,7 +28,7 @@ pub fn matching_dirs(names: &[String], prefix: &str, show_hidden: bool) -> Vec<S
             .cloned()
             .collect();
     }
-    matches.sort_by(|a, b| natord::compare(a, b));
+    matches.sort_by(|a, b| tlacuache_core::sort::natural_cmp(a, b));
     matches
 }
 

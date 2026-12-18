@@ -1,4 +1,8 @@
-//! Natural sorting and directory-first ordering
+//! Natural sorting and directory-first ordering. The name order is the
+//! GUI's (`tlacuache_core::sort::natural_cmp`): accents sort with their base
+//! letter and ñ between n and o.
+
+use tlacuache_core::sort::natural_cmp;
 
 use super::entry::FileEntry;
 
@@ -16,7 +20,7 @@ pub fn sort_entries(entries: &mut [FileEntry], ascending: bool) {
         }
 
         // Natural string comparison
-        let cmp = natord::compare(&a.name, &b.name);
+        let cmp = natural_cmp(&a.name, &b.name);
         if ascending { cmp } else { cmp.reverse() }
     });
 }
@@ -106,6 +110,19 @@ mod tests {
         assert_eq!(entries[0].name, "file1.txt");
         assert_eq!(entries[1].name, "file2.txt");
         assert_eq!(entries[2].name, "file10.txt");
+    }
+
+    /// Same order as the GUI: accents with their base letter, ñ between n
+    /// and o, case ignored
+    #[test]
+    fn test_spanish_order_matches_the_gui() {
+        let mut entries: Vec<FileEntry> = ["zeta", "Árbol", "ñu", "Nube", "oso"]
+            .iter()
+            .map(|n| make_entry(n, FileType::File))
+            .collect();
+        sort_entries(&mut entries, true);
+        let names: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["Árbol", "Nube", "ñu", "oso", "zeta"]);
     }
 
     #[test]

@@ -141,7 +141,10 @@ fn load_directory(path: &Path, max_entries: usize, show_hidden: bool) -> Preview
         .collect();
 
     let total = entries.len();
-    entries.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| natord::compare(&a.0, &b.0)));
+    entries.sort_by(|a, b| {
+        b.1.cmp(&a.1)
+            .then_with(|| tlacuache_core::sort::natural_cmp(&a.0, &b.0))
+    });
     entries.truncate(max_entries);
     let sample = entries
         .into_iter()

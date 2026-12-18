@@ -32,7 +32,8 @@ syntect = { workspace = true }
 pulldown-cmark = "0.13"
 regex = "1.0"
 mime_guess = "2.0"
-natord = "1.0"
+# Lógica compartida con la interfaz gráfica (ADR-018, 11.3).
+tlacuache-core = { workspace = true }
 nix = { workspace = true, features = ["fs"] }
 
 [dev-dependencies]
