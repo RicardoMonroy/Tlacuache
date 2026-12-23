@@ -37,6 +37,7 @@ jobs:
           cargo deb -p tlacuache -- --locked
       - uses: actions/upload-artifact@v7
         with:
+          retention-days: 3
           name: deb
           path: target/debian/*.deb
           if-no-files-found: error
@@ -60,6 +61,7 @@ jobs:
           cargo generate-rpm -p crates/tlacuache
       - uses: actions/upload-artifact@v7
         with:
+          retention-days: 3
           name: rpm
           path: target/generate-rpm/*.rpm
           if-no-files-found: error
